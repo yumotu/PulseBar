@@ -5,6 +5,7 @@
 #include "format.h"
 #include "geometry.h"
 #include "metrics.h"
+#include "taphold.h"
 
 using namespace pulsebar;
 
@@ -117,10 +118,44 @@ static void geometryTests() {
     CHECK(!computeStripRect(taskbar, tray, 320, 64, &out));
 }
 
+static void tapHoldTests() {
+    TapHoldMachine machine;
+    machine.SetThreshold(300);
+
+    // Tap: released before the threshold.
+    CHECK(machine.OnDown(1000));
+    CHECK(!machine.OnDown(1050));  // auto-repeat while held
+    CHECK(machine.OnUp(1200) == Gesture::Tap);
+
+    // Hold: the timer fires while the key is still down, and the release is a no-op.
+    CHECK(machine.OnDown(2000));
+    CHECK(!machine.OnTick(2100));
+    CHECK(machine.OnTick(2300));
+    CHECK(!machine.OnTick(2400));  // fires once
+    CHECK(machine.OnUp(2500) == Gesture::None);
+
+    // Late timer: released after the threshold without a tick still counts as hold.
+    CHECK(machine.OnDown(3000));
+    CHECK(machine.OnUp(3400) == Gesture::Hold);
+
+    // A release with no matching press is ignored.
+    TapHoldMachine idle;
+    CHECK(idle.OnUp(100) == Gesture::None);
+
+    // Threshold changes take effect on the next press.
+    machine.SetThreshold(120);
+    CHECK(machine.OnDown(4000));
+    CHECK(machine.OnUp(4130) == Gesture::Hold);
+    machine.Reset();
+    CHECK(!machine.isDown());
+    CHECK(!machine.holdFired());
+}
+
 int main() {
     formatTests();
     metricsTests();
     geometryTests();
+    tapHoldTests();
     if (g_failures == 0) {
         std::printf("ok  %d checks\n", g_checks);
         return 0;

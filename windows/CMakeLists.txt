@@ -23,6 +23,10 @@ add_executable(PulseBar WIN32
   src/main.cpp
   src/sampler.cpp
   src/strip.cpp
+  src/fullscreen.cpp
+  src/hook.cpp
+  src/ime.cpp
+  src/settings.cpp
 )
 target_link_libraries(PulseBar PRIVATE
   pulsebar_core user32 gdi32 shell32 advapi32 iphlpapi psapi ws2_32)

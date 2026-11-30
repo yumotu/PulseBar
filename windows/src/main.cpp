@@ -20,8 +20,12 @@
 #include <thread>
 
 #include "format.h"
+#include "fullscreen.h"
+#include "hook.h"
+#include "ime.h"
 #include "messages.h"
 #include "sampler.h"
+#include "settings.h"
 #include "strip.h"
 #include "text.h"
 
@@ -32,19 +36,26 @@ using namespace pulsebar;
 constexpr wchar_t kHostWindowClass[] = L"PulseBar.Host";
 constexpr wchar_t kSingleInstanceMutex[] = L"Local\\PulseBar.SingleInstance";
 constexpr UINT_PTR kTrayIconId = 1;
+constexpr UINT_PTR kFullscreenTimer = 2;
+
 constexpr UINT kMenuToggleStrip = 1001;
 constexpr UINT kMenuPause = 1002;
-constexpr UINT kMenuQuit = 1003;
+constexpr UINT kMenuFullscreenPause = 1003;
+constexpr UINT kMenuCapsEnabled = 1004;
+constexpr UINT kMenuImeBase = 1010;
+constexpr UINT kMenuQuit = 1099;
 
 struct AppState {
     Sampler sampler;
     Strip strip;
+    CapsHook caps;
     NOTIFYICONDATAW tray{};
     HICON icon = nullptr;
     HANDLE wake = nullptr;
     std::thread worker;
     std::atomic<bool> quit{false};
-    std::atomic<bool> paused{false};
+    std::atomic<bool> userPaused{false};
+    std::atomic<bool> fullscreenPause{false};
     bool trayAdded = false;
     UINT intervalMs = 1000;
     Sample latest{};
@@ -52,28 +63,43 @@ struct AppState {
 };
 
 AppState g_app;
+Settings g_settings;
 HWND g_host = nullptr;
 HANDLE g_instanceMutex = nullptr;
+
+bool Paused() { return g_app.userPaused.load() || g_app.fullscreenPause.load(); }
+
+Sample LatestSample() {
+    std::lock_guard<std::mutex> guard(g_app.latestLock);
+    return g_app.latest;
+}
 
 // ---------------------------------------------------------------------------
 // Tray
 
+void SetTrayTip(const std::wstring& text);
+
 std::wstring TooltipText(const Sample& sample) {
     std::wstring text = L"PulseBar";
-    if (g_app.paused.load()) text += L"  \u00b7  已暂停";
+    if (g_app.fullscreenPause.load()) {
+        text += L"  \u00b7  全屏游戏，已暂停";
+    } else if (g_app.userPaused.load()) {
+        text += L"  \u00b7  已暂停";
+    }
     text += L"\nCPU " + PercentText(sample.cpu, sample.cpuValid);
     text += L"   MEM " + PercentText(sample.mem, sample.memValid);
     text += L"\n\u2193 " + RateText(sample.down, sample.netValid);
     text += L"   \u2191 " + RateText(sample.up, sample.netValid);
+    if (g_app.caps.lowIntegrity()) {
+        text += L"\nCaps Lock 增强不可用（权限受限）";
+    } else if (g_settings.capsEnabled) {
+        text += g_app.caps.capsOn() ? L"\nCaps Lock 大写在开" : L"\nCaps Lock 轻按切中英";
+    }
     text += L"\n点击切换停靠条，右键打开菜单";
     return text;
 }
 
-void SetTrayTip(const std::wstring& text) {
-    if (!g_app.trayAdded) return;
-    wcsncpy_s(g_app.tray.szTip, text.c_str(), _TRUNCATE);
-    Shell_NotifyIconW(NIM_MODIFY, &g_app.tray);
-}
+void RefreshTooltip() { SetTrayTip(TooltipText(LatestSample())); }
 
 HICON MakeTrayIcon(int size) {
     if (size <= 0) size = 16;
@@ -135,18 +161,28 @@ HICON MakeTrayIcon(int size) {
     return icon;
 }
 
-void ToggleStrip() {
-    g_app.strip.SetVisible(!g_app.strip.visible());
+void SetTrayTip(const std::wstring& text) {
+    if (!g_app.trayAdded) return;
+    wcsncpy_s(g_app.tray.szTip, text.c_str(), _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &g_app.tray);
 }
 
+void ApplySettings() {
+    SaveSettings(g_settings);
+    g_app.caps.Apply(g_settings);
+    RefreshTooltip();
+}
+
+void ToggleStrip() { g_app.strip.SetVisible(!g_app.strip.visible()); }
+
 void TogglePause() {
-    g_app.paused.store(!g_app.paused.load());
-    Sample latest;
-    {
-        std::lock_guard<std::mutex> guard(g_app.latestLock);
-        latest = g_app.latest;
-    }
-    SetTrayTip(TooltipText(latest));
+    g_app.userPaused.store(!g_app.userPaused.load());
+    RefreshTooltip();
+}
+
+void PollFullscreen() {
+    const bool active = g_settings.pauseOnFullscreen && QueryFullscreen();
+    if (g_app.fullscreenPause.exchange(active) != active) RefreshTooltip();
 }
 
 void ShowTrayMenu(POINT point) {
@@ -155,8 +191,29 @@ void ShowTrayMenu(POINT point) {
 
     AppendMenuW(menu, MF_STRING | (g_app.strip.visible() ? MF_CHECKED : MF_UNCHECKED),
                 kMenuToggleStrip, L"显示停靠条");
-    AppendMenuW(menu, MF_STRING | (g_app.paused.load() ? MF_CHECKED : MF_UNCHECKED), kMenuPause,
-                L"暂停采集");
+    AppendMenuW(menu, MF_STRING | (g_app.userPaused.load() ? MF_CHECKED : MF_UNCHECKED),
+                kMenuPause, L"暂停采集");
+    AppendMenuW(menu, MF_STRING | (g_settings.pauseOnFullscreen ? MF_CHECKED : MF_UNCHECKED),
+                kMenuFullscreenPause, L"全屏游戏时暂停");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+
+    AppendMenuW(
+        menu,
+        MF_STRING | (g_settings.capsEnabled ? MF_CHECKED : MF_UNCHECKED) |
+            (g_app.caps.lowIntegrity() ? MF_GRAYED : MF_ENABLED),
+        kMenuCapsEnabled, L"Caps Lock 点按切中英");
+
+    HMENU ime = CreatePopupMenu();
+    for (int i = 0; i <= 5; ++i) {
+        AppendMenuW(ime, MF_STRING, kMenuImeBase + static_cast<UINT>(i),
+                    ImeMethodName(static_cast<ImeMethod>(i)));
+    }
+    CheckMenuRadioItem(ime, kMenuImeBase, kMenuImeBase + 5,
+                       kMenuImeBase + static_cast<UINT>(g_settings.ime), MF_BYCOMMAND);
+    AppendMenuW(menu,
+                MF_POPUP | (g_settings.capsEnabled ? MF_ENABLED : MF_GRAYED),
+                reinterpret_cast<UINT_PTR>(ime), L"中英文切换方式");
+
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kMenuQuit, L"退出 PulseBar");
 
@@ -174,12 +231,25 @@ void ShowTrayMenu(POINT point) {
         case kMenuPause:
             TogglePause();
             break;
+        case kMenuFullscreenPause:
+            g_settings.pauseOnFullscreen = !g_settings.pauseOnFullscreen;
+            if (!g_settings.pauseOnFullscreen) g_app.fullscreenPause.store(false);
+            ApplySettings();
+            break;
+        case kMenuCapsEnabled:
+            g_settings.capsEnabled = !g_settings.capsEnabled;
+            ApplySettings();
+            break;
         case kMenuQuit:
             g_app.quit.store(true);
             if (g_app.wake) SetEvent(g_app.wake);
             PostQuitMessage(0);
             break;
         default:
+            if (command >= kMenuImeBase && command < kMenuImeBase + 6) {
+                g_settings.ime = static_cast<ImeMethod>(command - kMenuImeBase);
+                ApplySettings();
+            }
             break;
     }
 }
@@ -199,6 +269,9 @@ LRESULT CALLBACK HostProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
             }
             return 0;
         }
+        case WM_TIMER:
+            if (wParam == kFullscreenTimer) PollFullscreen();
+            return 0;
         case WM_CLOSE:
             DestroyWindow(hwnd);
             return 0;
@@ -250,7 +323,7 @@ bool AddTrayIcon() {
 
 void WorkerLoop() {
     while (!g_app.quit.load()) {
-        if (g_app.paused.load()) {
+        if (Paused()) {
             WaitForSingleObject(g_app.wake, 200);
             continue;
         }
@@ -330,6 +403,20 @@ int RunSnapshot() {
     return 0;
 }
 
+int RunImeInfo() {
+    EnsureConsole();
+    const int pinyin = PinyinSwitchKey();
+    const int layouts = KeyboardLayoutCount();
+    const ImeMethod resolved = ResolveImeMethod(g_settings.ime);
+    std::printf("pinyin switch key  %d (0=Shift 1=Ctrl 2=None -1=unreadable)\n", pinyin);
+    std::printf("keyboard layouts   %d\n", layouts);
+    std::printf("configured method  %ls\n", ImeMethodName(g_settings.ime));
+    std::printf("resolved method    %ls\n", ImeMethodName(resolved));
+    std::printf("low integrity      %s\n", IsLowIntegrityProcess() ? "yes" : "no");
+    std::printf("caps lock on       %s\n", CapsLockOn() ? "yes" : "no");
+    return 0;
+}
+
 void EnablePerMonitorDpi() {
     using SetDpiAwarenessContextFn = BOOL(WINAPI*)(HANDLE);
     const auto configure = reinterpret_cast<SetDpiAwarenessContextFn>(
@@ -346,10 +433,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
     (void)commandLine;
     (void)show;
 
+    g_settings = LoadSettings();
+
     int argumentCount = 0;
     LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &argumentCount);
     bool benchmark = false;
     bool snapshot = false;
+    bool imeInfo = false;
     int iterations = 30;
     for (int i = 1; arguments && i < argumentCount; ++i) {
         const std::wstring argument = arguments[i];
@@ -361,6 +451,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
             }
         } else if (argument == L"--snapshot") {
             snapshot = true;
+        } else if (argument == L"--ime-info") {
+            imeInfo = true;
         } else if (argument == L"--interval" && i + 1 < argumentCount) {
             const int requested = _wtoi(arguments[i + 1]);
             if (requested >= 500 && requested <= 5000) {
@@ -372,6 +464,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
 
     if (benchmark) return RunBenchmark(iterations);
     if (snapshot) return RunSnapshot();
+    if (imeInfo) return RunImeInfo();
 
     EnablePerMonitorDpi();
 
@@ -395,6 +488,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
         MessageBoxW(nullptr, L"托盘图标创建失败。", L"PulseBar", MB_ICONERROR);
     }
 
+    g_app.caps.Apply(g_settings);
+    if (!g_app.caps.Start() && g_app.caps.lowIntegrity()) {
+        MessageBoxW(nullptr,
+                    L"当前以受限权限运行，Caps Lock 增强已停用（注入的按键会被系统丢弃）。",
+                    L"PulseBar", MB_ICONINFORMATION);
+    }
+
+    SetTimer(g_host, kFullscreenTimer, 2000, nullptr);
+    PollFullscreen();
+    RefreshTooltip();
+
     g_app.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!g_app.wake) return 1;
     g_app.worker = std::thread(WorkerLoop);
@@ -408,6 +512,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
     g_app.quit.store(true);
     SetEvent(g_app.wake);
     if (g_app.worker.joinable()) g_app.worker.join();
+
+    if (g_host) KillTimer(g_host, kFullscreenTimer);
+    g_app.caps.Stop();
 
     if (g_app.trayAdded) Shell_NotifyIconW(NIM_DELETE, &g_app.tray);
     if (g_app.icon) DestroyIcon(g_app.icon);
