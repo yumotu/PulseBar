@@ -4,6 +4,7 @@
 
 #include "format.h"
 #include "geometry.h"
+#include "layout.h"
 #include "metrics.h"
 #include "taphold.h"
 
@@ -151,10 +152,51 @@ static void tapHoldTests() {
     CHECK(!machine.holdFired());
 }
 
+static void layoutTests() {
+    const DashboardLayout panel = ComputePanelLayout(424, 700, 1.0);
+    CHECK(panel.cards[0].x == 16);
+    CHECK(panel.cards[0].w > 0 && panel.cards[0].h >= 104);
+    CHECK(panel.cards[0].right() < panel.cards[1].x);
+    CHECK(panel.cards[2].y > panel.cards[0].y);
+    CHECK(panel.network.y >= panel.cards[2].bottom());
+    CHECK(panel.ranking.y >= panel.network.bottom());
+    CHECK(panel.ranking.bottom() <= panel.machine.y);
+    CHECK(panel.machine.bottom() <= panel.footer.y);
+    CHECK(panel.footer.bottom() <= 700);
+
+    const DashboardLayout window = ComputeWindowLayout(1024, 680, 1.0);
+    CHECK(window.ranking.x > window.cards[1].right());
+    CHECK(window.ranking.h > 200);
+    CHECK(window.ranking.bottom() <= window.footer.y);
+    CHECK(window.cards[0].h >= 104);
+    CHECK(window.network.h > 0);
+
+    // Narrow window: nothing collapses to a negative size.
+    const DashboardLayout narrow = ComputeWindowLayout(760, 540, 1.0);
+    CHECK(narrow.cards[0].w > 0);
+    CHECK(narrow.ranking.w >= 0);
+    CHECK(narrow.ranking.h >= 0);
+
+    // High DPI scales paddings and card sizes together.
+    const DashboardLayout scaled = ComputePanelLayout(636, 1050, 1.5);
+    CHECK(scaled.cards[0].x == 24);
+    CHECK(scaled.cards[0].w > panel.cards[0].w);
+
+    // Every panel rect stays inside the surface.
+    for (const LayoutRect& rect :
+         {panel.header, panel.cards[0], panel.cards[1], panel.cards[2], panel.cards[3],
+          panel.network, panel.ranking, panel.machine, panel.footer}) {
+        CHECK(!rect.empty());
+        CHECK(rect.x >= 0 && rect.y >= 0);
+        CHECK(rect.right() <= 424 && rect.bottom() <= 700);
+    }
+}
+
 int main() {
     formatTests();
     metricsTests();
     geometryTests();
+    layoutTests();
     tapHoldTests();
     if (g_failures == 0) {
         std::printf("ok  %d checks\n", g_checks);

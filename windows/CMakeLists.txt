@@ -16,6 +16,7 @@ endif()
 add_library(pulsebar_core STATIC
   src/format.cpp
   src/geometry.cpp
+  src/layout.cpp
 )
 target_include_directories(pulsebar_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
@@ -27,6 +28,12 @@ add_executable(PulseBar WIN32
   src/hook.cpp
   src/ime.cpp
   src/settings.cpp
+  src/paint.cpp
+  src/processes.cpp
+  src/dashboard.cpp
+  src/window.cpp
+  src/settingswindow.cpp
+  src/autostart.cpp
 )
 target_link_libraries(PulseBar PRIVATE
   pulsebar_core user32 gdi32 shell32 advapi32 iphlpapi psapi ws2_32)

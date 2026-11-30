@@ -15,19 +15,25 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
 
+#include "autostart.h"
+#include "dashboard.h"
 #include "format.h"
 #include "fullscreen.h"
 #include "hook.h"
 #include "ime.h"
 #include "messages.h"
+#include "processes.h"
 #include "sampler.h"
 #include "settings.h"
+#include "settingswindow.h"
 #include "strip.h"
 #include "text.h"
+#include "window.h"
 
 namespace {
 
@@ -42,13 +48,23 @@ constexpr UINT kMenuToggleStrip = 1001;
 constexpr UINT kMenuPause = 1002;
 constexpr UINT kMenuFullscreenPause = 1003;
 constexpr UINT kMenuCapsEnabled = 1004;
+constexpr UINT kMenuAutostart = 1005;
+constexpr UINT kMenuOpenPanel = 1006;
+constexpr UINT kMenuOpenWindow = 1007;
+constexpr UINT kMenuSettings = 1008;
 constexpr UINT kMenuImeBase = 1010;
+constexpr UINT kMenuSortCpu = 1020;
+constexpr UINT kMenuSortMemory = 1021;
 constexpr UINT kMenuQuit = 1099;
 
 struct AppState {
     Sampler sampler;
+    ProcessSampler processes;
     Strip strip;
     CapsHook caps;
+    DashboardWindow panel;
+    DashboardWindow window;
+    SettingsWindow settings;
     NOTIFYICONDATAW tray{};
     HICON icon = nullptr;
     HANDLE wake = nullptr;
@@ -58,7 +74,13 @@ struct AppState {
     std::atomic<bool> fullscreenPause{false};
     bool trayAdded = false;
     UINT intervalMs = 1000;
+    int cores = 0;
+    std::wstring processorName;
+    SortMode sortMode = SortMode::Cpu;
     Sample latest{};
+    std::deque<HistoryPoint> history;
+    ProcessSnapshot processSnapshot;
+    std::int64_t lastProcessMs = 0;
     std::mutex latestLock;
 };
 
@@ -72,6 +94,69 @@ bool Paused() { return g_app.userPaused.load() || g_app.fullscreenPause.load(); 
 Sample LatestSample() {
     std::lock_guard<std::mutex> guard(g_app.latestLock);
     return g_app.latest;
+}
+
+std::wstring ProcessorName() {
+    wchar_t buffer[256] = {};
+    DWORD size = sizeof(buffer);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+                     L"ProcessorNameString", RRF_RT_REG_SZ, nullptr, buffer, &size) != ERROR_SUCCESS) {
+        return L"本机";
+    }
+    std::wstring name(buffer);
+    while (!name.empty() && name.back() == L' ') name.pop_back();
+    return name;
+}
+
+DashboardData BuildDashboardData() {
+    DashboardData data;
+    Sample sample;
+    std::deque<HistoryPoint> history;
+    ProcessSnapshot processes;
+    {
+        std::lock_guard<std::mutex> guard(g_app.latestLock);
+        sample = g_app.latest;
+        history = g_app.history;
+        processes = g_app.processSnapshot;
+    }
+
+    data.cpu = sample.cpu;
+    data.cpuValid = sample.cpuValid;
+    data.memory = sample.mem;
+    data.memoryValid = sample.memValid;
+    data.memoryUsed = sample.memUsed;
+    data.memoryTotal = sample.memTotal;
+    data.disk = sample.disk;
+    data.diskValid = sample.diskValid;
+    data.diskFree = sample.diskFree;
+    data.down = sample.down;
+    data.up = sample.up;
+    data.networkValid = sample.netValid;
+    data.networkInterface = L"主网卡";
+    data.paused = g_app.userPaused.load();
+    data.fullscreenPaused = g_app.fullscreenPause.load();
+    data.cores = g_app.cores;
+    data.chipName = g_app.processorName;
+    data.uptimeSeconds = sample.uptimeSeconds;
+    data.batteryValid = sample.batteryValid;
+    data.batteryPercent = sample.batteryPercent;
+    data.charging = sample.charging;
+    data.intervalLabel = std::to_wstring(g_app.intervalMs / 1000) + L" 秒";
+    data.sort = g_app.sortMode;
+    data.readableProcesses = processes.readableProcesses;
+    data.processGroupCount = static_cast<int>(processes.entries.size());
+    data.history.assign(history.begin(), history.end());
+
+    const auto top = TopProcesses(processes.entries, g_app.sortMode, 12);
+    data.topProcesses.reserve(top.size());
+    for (const ProcessEntry* entry : top) data.topProcesses.push_back(*entry);
+
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    wchar_t clock[16] = {};
+    swprintf_s(clock, L"%02d:%02d:%02d", now.wHour, now.wMinute, now.wSecond);
+    data.sampleTime = clock;
+    return data;
 }
 
 // ---------------------------------------------------------------------------
@@ -189,6 +274,10 @@ void ShowTrayMenu(POINT point) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
 
+    AppendMenuW(menu, MF_STRING, kMenuOpenPanel, L"打开面板");
+    AppendMenuW(menu, MF_STRING, kMenuOpenWindow, L"打开主窗口");
+    AppendMenuW(menu, MF_STRING, kMenuSettings, L"设置…");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (g_app.strip.visible() ? MF_CHECKED : MF_UNCHECKED),
                 kMenuToggleStrip, L"显示停靠条");
     AppendMenuW(menu, MF_STRING | (g_app.userPaused.load() ? MF_CHECKED : MF_UNCHECKED),
@@ -214,6 +303,16 @@ void ShowTrayMenu(POINT point) {
                 MF_POPUP | (g_settings.capsEnabled ? MF_ENABLED : MF_GRAYED),
                 reinterpret_cast<UINT_PTR>(ime), L"中英文切换方式");
 
+    HMENU sort = CreatePopupMenu();
+    AppendMenuW(sort, MF_STRING, kMenuSortCpu, L"按 CPU");
+    AppendMenuW(sort, MF_STRING, kMenuSortMemory, L"按内存");
+    CheckMenuRadioItem(sort, kMenuSortCpu, kMenuSortMemory,
+                       kMenuSortCpu + static_cast<UINT>(g_app.sortMode), MF_BYCOMMAND);
+    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sort), L"排行方式");
+
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | (AutostartEnabled() ? MF_CHECKED : MF_UNCHECKED),
+                kMenuAutostart, L"开机自动启动");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kMenuQuit, L"退出 PulseBar");
 
@@ -225,6 +324,24 @@ void ShowTrayMenu(POINT point) {
     PostMessageW(owner, WM_NULL, 0, 0);
 
     switch (command) {
+        case kMenuOpenPanel:
+            g_app.panel.ShowPanelAboveTaskbar();
+            break;
+        case kMenuOpenWindow:
+            g_app.window.ShowCentered();
+            break;
+        case kMenuSettings:
+            g_app.settings.Show();
+            break;
+        case kMenuAutostart:
+            SetAutostart(!AutostartEnabled());
+            break;
+        case kMenuSortCpu:
+            g_app.sortMode = SortMode::Cpu;
+            break;
+        case kMenuSortMemory:
+            g_app.sortMode = SortMode::Memory;
+            break;
         case kMenuToggleStrip:
             ToggleStrip();
             break;
@@ -265,12 +382,16 @@ LRESULT CALLBACK HostProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
                 GetCursorPos(&point);
                 ShowTrayMenu(point);
             } else if (event == WM_LBUTTONUP) {
-                ToggleStrip();
+                g_app.panel.ShowPanelAboveTaskbar();
             }
             return 0;
         }
         case WM_TIMER:
             if (wParam == kFullscreenTimer) PollFullscreen();
+            return 0;
+        case kRefreshMessage:
+            g_app.panel.Invalidate();
+            g_app.window.Invalidate();
             return 0;
         case WM_CLOSE:
             DestroyWindow(hwnd);
@@ -328,11 +449,32 @@ void WorkerLoop() {
             continue;
         }
         const Sample sample = g_app.sampler.Tick();
+
+        const std::int64_t nowMs = static_cast<std::int64_t>(GetTickCount64());
+        ProcessSnapshot processes;
+        bool sampledProcesses = false;
+        if (nowMs - g_app.lastProcessMs >= 2000) {
+            g_app.lastProcessMs = nowMs;
+            processes = g_app.processes.Tick();
+            sampledProcesses = true;
+        }
+
         {
             std::lock_guard<std::mutex> guard(g_app.latestLock);
             g_app.latest = sample;
+            HistoryPoint point;
+            point.cpu = sample.cpuValid ? sample.cpu : 0.0;
+            point.memory = sample.memValid ? sample.mem : 0.0;
+            point.disk = sample.diskValid ? sample.disk : 0.0;
+            point.down = sample.netValid ? sample.down : 0.0;
+            point.up = sample.netValid ? sample.up : 0.0;
+            g_app.history.push_back(point);
+            while (g_app.history.size() > 120) g_app.history.pop_front();
+            if (sampledProcesses) g_app.processSnapshot = std::move(processes);
         }
+
         g_app.strip.Publish(sample);
+        if (g_host) PostMessageW(g_host, kRefreshMessage, 0, 0);
         WaitForSingleObject(g_app.wake, g_app.intervalMs);
     }
 }
@@ -484,6 +626,24 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
     g_app.strip.onSample = [](const Sample& sample) { SetTrayTip(TooltipText(sample)); };
     g_app.strip.onContextMenu = [](POINT point) { ShowTrayMenu(point); };
 
+    g_app.cores = static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
+    g_app.processorName = ProcessorName();
+
+    g_app.panel.Create(instance, false, L"PulseBar");
+    g_app.panel.paint = [](HDC dc, int width, int height) {
+        PaintDashboard(dc, width, height, false, BuildDashboardData());
+    };
+    g_app.window.Create(instance, true, L"PulseBar");
+    g_app.window.paint = [](HDC dc, int width, int height) {
+        PaintDashboard(dc, width, height, true, BuildDashboardData());
+    };
+    g_app.settings.Create(instance, g_host);
+    g_app.settings.onSave = [](const Settings& settings) {
+        g_settings = settings;
+        ApplySettings();
+        PollFullscreen();
+    };
+
     if (!AddTrayIcon()) {
         MessageBoxW(nullptr, L"托盘图标创建失败。", L"PulseBar", MB_ICONERROR);
     }
@@ -518,6 +678,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
 
     if (g_app.trayAdded) Shell_NotifyIconW(NIM_DELETE, &g_app.tray);
     if (g_app.icon) DestroyIcon(g_app.icon);
+    g_app.panel.Destroy();
+    g_app.window.Destroy();
     g_app.strip.Destroy();
     if (g_host) DestroyWindow(g_host);
     if (g_app.wake) CloseHandle(g_app.wake);

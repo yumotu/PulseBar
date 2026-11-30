@@ -74,6 +74,24 @@ windows\build\Release\PulseBar.exe
 macOS 上无法编译 Win32 部分；CI（`.github/workflows/windows.yml`）承担这一环，只有
 `windows/**` 变动时触发。
 
+## 界面
+
+| 表面 | 内容 | 打开方式 |
+| --- | --- | --- |
+| 停靠条 | 一行数字：CPU / 内存 / 磁盘 / 上下行 | 常驻任务栏 |
+| 面板 | 四张指标卡 + 网络卡 + 应用排行 + 机器条，424×700 | 点托盘图标，或托盘菜单「打开面板」 |
+| 主窗口 | 同样的卡片在左列，应用排行常驻右栏，可缩放 | 托盘菜单「打开主窗口」，最小 760×540 |
+| 设置 | 阈值、点按/长按动作、切换方式、全屏暂停、开机自启 | 托盘菜单「设置…」 |
+
+面板和主窗口共用同一个渲染器（`dashboard.cpp`）和同一套布局函数（`layout.cpp`，纯整数运算，
+在 `tests` 里断言不重叠、不越界、随 DPI 缩放），所以两个表面的数字和排版不会各走各的。
+
+应用排行每 2 秒采样一次（`NtQuerySystemInformation(SystemProcessInformation)` 一次调用拿全部进程，
+不逐个 OpenProcess），按可执行文件聚合，CPU 100% = 占满一个逻辑核心。
+
+GPU 卡片目前显示 `—`：Windows 侧还没接入 GPU 计数（PDH 的 `GPU Engine` 计数器要单独处理按引擎去重），
+这一项与 macOS 版暂不对齐。
+
 ## 命令行
 
 | 参数 | 作用 |
