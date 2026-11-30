@@ -17,6 +17,7 @@
 #include "sampler.h"
 
 #include <algorithm>
+#include <string>
 #include <utility>
 
 #include "metrics.h"
