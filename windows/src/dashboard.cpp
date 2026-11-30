@@ -42,7 +42,7 @@ void DrawCard(HDC dc, const Fonts& fonts, const Theme& theme, const LayoutRect& 
                   DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_BOTTOM);
 
     const RECT detailRect{rect.x + px(12), rect.y + px(60), rect.right() - px(12), rect.y + px(80)};
-    DrawTextBlock(dc, detail, detailRect, fonts.small(), theme.muted,
+    DrawTextBlock(dc, detail, detailRect, fonts.caption(), theme.muted,
                   DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS);
 
     const RECT trendRect{rect.x + px(12), rect.bottom() - px(34), rect.right() - px(12),
@@ -67,11 +67,11 @@ void DrawHeader(HDC dc, const Fonts& fonts, const Theme& theme, const LayoutRect
         status = L"实时监控 · 每 " + data.intervalLabel + L" 刷新";
     }
     const RECT statusRect{rect.x, rect.y + px(26), rect.right(), rect.y + px(46)};
-    DrawTextBlock(dc, status, statusRect, fonts.small(), theme.muted,
+    DrawTextBlock(dc, status, statusRect, fonts.caption(), theme.muted,
                   DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
 
     const RECT timeRect{rect.x, rect.y, rect.right(), rect.y + px(26)};
-    DrawTextBlock(dc, data.sampleTime, timeRect, fonts.small(), theme.muted,
+    DrawTextBlock(dc, data.sampleTime, timeRect, fonts.caption(), theme.muted,
                   DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
 }
 
@@ -86,7 +86,7 @@ void DrawNetwork(HDC dc, const Fonts& fonts, const Theme& theme, const LayoutRec
     const RECT titleRect{rect.x + px(12), rect.y + px(8), rect.right() - px(12), rect.y + px(26)};
     DrawTextBlock(dc, L"网络", titleRect, fonts.title(), theme.text,
                   DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
-    DrawTextBlock(dc, data.networkInterface, titleRect, fonts.small(), theme.muted,
+    DrawTextBlock(dc, data.networkInterface, titleRect, fonts.caption(), theme.muted,
                   DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
 
     const int half = (rect.right() - rect.x - px(24)) / 2;
@@ -114,7 +114,7 @@ void DrawMachine(HDC dc, const Fonts& fonts, const Theme& theme, const LayoutRec
                 (data.charging ? L" 充电中" : L"");
     }
     const RECT box{rect.x + px(4), rect.y, rect.right() - px(4), rect.bottom()};
-    DrawTextBlock(dc, line, box, fonts.small(), theme.muted,
+    DrawTextBlock(dc, line, box, fonts.caption(), theme.muted,
                   DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS);
 }
 
@@ -128,7 +128,7 @@ void DrawRanking(HDC dc, const Fonts& fonts, const Theme& theme, const LayoutRec
     const RECT titleRect{rect.x + px(12), rect.y + px(8), rect.right() - px(12), rect.y + px(28)};
     DrawTextBlock(dc, L"应用占用", titleRect, fonts.title(), theme.text,
                   DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
-    DrawTextBlock(dc, data.sort == SortMode::Cpu ? L"按 CPU" : L"按内存", titleRect, fonts.small(),
+    DrawTextBlock(dc, data.sort == SortMode::Cpu ? L"按 CPU" : L"按内存", titleRect, fonts.caption(),
                   theme.muted, DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
 
     const int rowHeight = px(30);
@@ -143,7 +143,7 @@ void DrawRanking(HDC dc, const Fonts& fonts, const Theme& theme, const LayoutRec
         const RECT tile{row.left + px(2), y + px(5), row.left + px(2) + px(20), y + px(5) + px(20)};
         FillRounded(dc, tile, px(6), Blend(theme.text, theme.background, 0.08), Blend(theme.text, theme.background, 0.08));
         std::wstring initial = entry.name.empty() ? L"?" : entry.name.substr(0, 1);
-        DrawTextBlock(dc, initial, tile, fonts.small(), theme.muted,
+        DrawTextBlock(dc, initial, tile, fonts.caption(), theme.muted,
                       DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
         const RECT nameRect{row.left + px(30), row.top, row.right - px(96), row.bottom};
@@ -162,7 +162,7 @@ void DrawRanking(HDC dc, const Fonts& fonts, const Theme& theme, const LayoutRec
 
     if (rows == 0) {
         const RECT empty{rect.x + px(12), rect.y + px(40), rect.right() - px(12), rect.bottom()};
-        DrawTextBlock(dc, L"正在读取进程数据…", empty, fonts.small(), theme.muted,
+        DrawTextBlock(dc, L"正在读取进程数据…", empty, fonts.caption(), theme.muted,
                       DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_TOP);
     }
 }
@@ -175,9 +175,9 @@ void DrawFooter(HDC dc, const Fonts& fonts, const Theme& theme, const LayoutRect
         left += L"  \u00b7  已读取 " + std::to_wstring(data.readableProcesses) + L" 个进程";
     }
     const RECT box{rect.x + px(4), rect.y, rect.right() - px(4), rect.bottom()};
-    DrawTextBlock(dc, left, box, fonts.small(), theme.muted,
+    DrawTextBlock(dc, left, box, fonts.caption(), theme.muted,
                   DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
-    DrawTextBlock(dc, L"右键托盘图标打开菜单", box, fonts.small(), theme.muted,
+    DrawTextBlock(dc, L"右键托盘图标打开菜单", box, fonts.caption(), theme.muted,
                   DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
 }
 

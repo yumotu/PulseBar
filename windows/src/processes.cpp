@@ -34,7 +34,13 @@ struct ProcessInfoPrefix {
     LARGE_INTEGER CreateTime;
     LARGE_INTEGER UserTime;
     LARGE_INTEGER KernelTime;
-    UNICODE_STRING ImageName;
+    // Layout of UNICODE_STRING; spelled out so the struct does not depend on
+    // which SDK header happens to declare the typedef.
+    struct {
+        USHORT Length;
+        USHORT MaximumLength;
+        PWSTR Buffer;
+    } ImageName;
     LONG BasePriority;
     HANDLE UniqueProcessId;
     HANDLE InheritedFromUniqueProcessId;

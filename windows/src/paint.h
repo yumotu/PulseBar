@@ -1,5 +1,17 @@
 #pragma once
 
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#ifndef WINVER
+#define WINVER 0x0A00
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 
 #include <string>
@@ -26,9 +38,10 @@ public:
     ~Fonts();
     void SetDpi(int dpi);
 
+    // "small" is a macro in rpcndr.h, hence "caption".
     HFONT title() const { return title_; }
     HFONT body() const { return body_; }
-    HFONT small() const { return small_; }
+    HFONT caption() const { return caption_; }
     HFONT number() const { return number_; }
     HFONT numberSmall() const { return numberSmall_; }
 
@@ -37,7 +50,7 @@ private:
     int dpi_ = 96;
     HFONT title_ = nullptr;
     HFONT body_ = nullptr;
-    HFONT small_ = nullptr;
+    HFONT caption_ = nullptr;
     HFONT number_ = nullptr;
     HFONT numberSmall_ = nullptr;
 };

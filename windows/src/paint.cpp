@@ -54,7 +54,7 @@ RECT ToRect(const LayoutRect& rect) {
 Fonts::Fonts() { Rebuild(); }
 
 Fonts::~Fonts() {
-    for (HFONT* font : {&title_, &body_, &small_, &number_, &numberSmall_}) {
+    for (HFONT* font : {&title_, &body_, &caption_, &number_, &numberSmall_}) {
         if (*font) DeleteObject(*font);
     }
 }
@@ -71,12 +71,12 @@ void Fonts::Rebuild() {
     };
     if (title_) DeleteObject(title_);
     if (body_) DeleteObject(body_);
-    if (small_) DeleteObject(small_);
+    if (caption_) DeleteObject(caption_);
     if (number_) DeleteObject(number_);
     if (numberSmall_) DeleteObject(numberSmall_);
     title_ = MakeFont(px(14), FW_SEMIBOLD);
     body_ = MakeFont(px(12), FW_NORMAL);
-    small_ = MakeFont(px(11), FW_NORMAL);
+    caption_ = MakeFont(px(11), FW_NORMAL);
     number_ = MakeFont(px(34), FW_SEMIBOLD);
     numberSmall_ = MakeFont(px(18), FW_SEMIBOLD);
 }
