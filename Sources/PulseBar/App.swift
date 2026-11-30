@@ -1,0 +1,165 @@
+import AppKit
+import SwiftUI
+import Combine
+import PulseCore
+import ServiceManagement
+
+@main
+enum PulseBarMain {
+    static func main() {
+        let arguments = CommandLine.arguments
+        if arguments.contains("--diagnose") {
+            diagnose(arguments)
+            return
+        }
+        if arguments.contains("--report") {
+            let sampler = SystemSampler()
+            _ = sampler.sample()
+            Thread.sleep(forTimeInterval: 2.1)
+            print(ApplicationReport.make(snapshot: sampler.sample()))
+            return
+        }
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
+
+    private static func diagnose(_ arguments: [String]) {
+        let count: Int
+        if let index = arguments.firstIndex(of: "--samples"), arguments.indices.contains(index + 1) {
+            count = min(60, max(2, Int(arguments[index + 1]) ?? 3))
+        } else { count = 3 }
+        let sampler = SystemSampler()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        for index in 0..<count {
+            let sample = sampler.sample()
+            if let data = try? encoder.encode(sample), let text = String(data: data, encoding: .utf8) { print(text) }
+            if index + 1 < count { Thread.sleep(forTimeInterval: 1) }
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let preferences = Preferences()
+    private lazy var store = MonitorStore(preferences: preferences)
+    private var statusItem: NSStatusItem!
+    private let popover = NSPopover()
+    private var subscriptions = Set<AnyCancellable>()
+    private var previewWindow: NSWindow?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if CommandLine.arguments.contains("--show-apps") { store.showingApplications = true }
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.autosaveName = "PulseBar.Monitor"
+        if let button = statusItem.button {
+            button.target = self
+            button.action = #selector(statusClicked)
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            button.setAccessibilityLabel("PulseBar 系统监控")
+            button.setAccessibilityIdentifier("PulseBar.StatusItem")
+        }
+        let controller = NSViewController()
+        controller.view = NSHostingView(rootView: dashboard)
+        popover.contentViewController = controller
+        popover.contentSize = NSSize(width: 424, height: 692)
+        popover.behavior = .transient
+        popover.animates = false
+        store.loginEnabled = SMAppService.mainApp.status == .enabled
+        store.$snapshot.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.updateStatus() }
+        }.store(in: &subscriptions)
+        preferences.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.updateStatus() }
+        }.store(in: &subscriptions)
+        updateStatus()
+
+        let args = CommandLine.arguments
+        if let index = args.firstIndex(of: "--preview"), args.indices.contains(index + 1) {
+            let path = args[index + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.renderPreview(path: path) }
+        } else if args.contains("--show") || args.contains("--show-apps") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.showPopover() }
+        }
+    }
+
+    private var dashboard: DashboardView {
+        DashboardView(store: store, preferences: preferences, openActivityMonitor: { [weak self] in
+            self?.popover.performClose(nil)
+            NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))
+        }, quit: { NSApp.terminate(nil) })
+    }
+
+    private func updateStatus() {
+        guard let button = statusItem?.button else { return }
+        button.image = StatusRenderer.image(snapshot: store.snapshot, preferences: preferences)
+        button.imagePosition = .imageOnly
+        let s = store.snapshot
+        button.toolTip = "PulseBar\(preferences.paused ? " · 已暂停" : "")\nCPU \(MetricFormat.percent(s.cpu.usage)) · 内存 \(MetricFormat.percent(s.memory.fraction)) · GPU \(MetricFormat.percent(s.gpu.usage))\n磁盘已用 \(MetricFormat.percent(s.disk.fraction)) · ↓ \(MetricFormat.rate(s.network.download)) · ↑ \(MetricFormat.rate(s.network.upload))\n点击查看详情，右键打开快捷菜单"
+        button.setAccessibilityValue(button.toolTip)
+    }
+
+    @objc private func statusClicked() {
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            let menu = NSMenu()
+            addMenuItem("打开监控面板", action: #selector(openOverview), menu: menu)
+            addMenuItem("应用占用排行…", action: #selector(openApplications), menu: menu)
+            addMenuItem("偏好设置…", action: #selector(openSettings), menu: menu)
+            menu.addItem(.separator())
+            addMenuItem(preferences.paused ? "继续监控" : "暂停采集", action: #selector(togglePause), menu: menu)
+            menu.addItem(.separator())
+            addMenuItem("退出 PulseBar", action: #selector(quit), menu: menu)
+            popover.performClose(nil)
+            statusItem.menu = menu
+            statusItem.button?.performClick(nil)
+            statusItem.menu = nil
+        } else if popover.isShown { popover.performClose(nil) }
+        else { showPopover() }
+    }
+
+    private func addMenuItem(_ title: String, action: Selector, menu: NSMenu) {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        menu.addItem(item)
+    }
+
+    private func showPopover() {
+        guard let button = statusItem.button else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+    }
+
+    @objc private func openOverview() { store.showingSettings = false; store.showingApplications = false; showPopover() }
+    @objc private func openApplications() { store.showingSettings = false; store.showingApplications = true; showPopover() }
+    @objc private func openSettings() { store.showingApplications = false; store.showingSettings = true; showPopover() }
+    @objc private func togglePause() { preferences.paused.toggle() }
+    @objc private func quit() { NSApp.terminate(nil) }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showPopover()
+        return true
+    }
+
+    // Captures the actual SwiftUI view, populated with local hardware readings.
+    private func renderPreview(path: String) {
+        let hosting = NSHostingView(rootView: dashboard)
+        hosting.frame = NSRect(x: 0, y: 0, width: 424, height: 692)
+        let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = hosting
+        previewWindow = window
+        window.displayIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            guard let bitmap = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else { exit(2) }
+            hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
+            guard let png = bitmap.representation(using: .png, properties: [:]) else { exit(2) }
+            do { try png.write(to: URL(fileURLWithPath: path)); print("Preview: \(path)") }
+            catch { fputs("Preview failed: \(error)\n", stderr); exit(2) }
+            NSApp.terminate(nil)
+        }
+    }
+}
