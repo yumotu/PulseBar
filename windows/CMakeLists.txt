@@ -25,7 +25,7 @@ add_executable(PulseBar WIN32
   src/strip.cpp
 )
 target_link_libraries(PulseBar PRIVATE
-  pulsebar_core user32 gdi32 shell32 advapi32 iphlpapi psapi)
+  pulsebar_core user32 gdi32 shell32 advapi32 iphlpapi psapi ws2_32)
 target_compile_definitions(PulseBar PRIVATE UNICODE _UNICODE)
 target_include_directories(PulseBar PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
