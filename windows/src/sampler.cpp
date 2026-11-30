@@ -7,8 +7,10 @@
 #define WINVER 0x0A00
 #endif
 #include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <iphlpapi.h>
+#include <netioapi.h>  // MIB_IF_TABLE2 / GetIfTable2 / FreeMibTable
 
 #include "sampler.h"
 
