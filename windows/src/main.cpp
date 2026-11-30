@@ -76,6 +76,7 @@ struct AppState {
     UINT intervalMs = 1000;
     int cores = 0;
     std::wstring processorName;
+    std::wstring gpuName;
     SortMode sortMode = SortMode::Cpu;
     Sample latest{};
     std::deque<HistoryPoint> history;
@@ -94,6 +95,19 @@ bool Paused() { return g_app.userPaused.load() || g_app.fullscreenPause.load(); 
 Sample LatestSample() {
     std::lock_guard<std::mutex> guard(g_app.latestLock);
     return g_app.latest;
+}
+
+constexpr wchar_t kVersion[] = L"0.2.0";
+
+std::wstring GpuAdapterName() {
+    DISPLAY_DEVICEW device{};
+    device.cb = sizeof(device);
+    for (DWORD index = 0; EnumDisplayDevicesW(nullptr, index, &device, 0); ++index) {
+        if ((device.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) && device.DeviceString[0]) {
+            return device.DeviceString;
+        }
+    }
+    return {};
 }
 
 std::wstring ProcessorName() {
@@ -129,6 +143,9 @@ DashboardData BuildDashboardData() {
     data.disk = sample.disk;
     data.diskValid = sample.diskValid;
     data.diskFree = sample.diskFree;
+    data.gpu = sample.gpu;
+    data.gpuValid = sample.gpuValid;
+    data.gpuName = g_app.gpuName;
     data.down = sample.down;
     data.up = sample.up;
     data.networkValid = sample.netValid;
@@ -545,6 +562,12 @@ int RunSnapshot() {
     return 0;
 }
 
+int RunVersion() {
+    EnsureConsole();
+    std::printf("PulseBar for Windows %ls\n", kVersion);
+    return 0;
+}
+
 int RunImeInfo() {
     EnsureConsole();
     const int pinyin = PinyinSwitchKey();
@@ -595,6 +618,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
             snapshot = true;
         } else if (argument == L"--ime-info") {
             imeInfo = true;
+        } else if (argument == L"--version") {
+            return RunVersion();
         } else if (argument == L"--interval" && i + 1 < argumentCount) {
             const int requested = _wtoi(arguments[i + 1]);
             if (requested >= 500 && requested <= 5000) {
@@ -628,6 +653,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
 
     g_app.cores = static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
     g_app.processorName = ProcessorName();
+    g_app.gpuName = GpuAdapterName();
 
     g_app.panel.Create(instance, false, L"PulseBar");
     g_app.panel.paint = [](HDC dc, int width, int height) {

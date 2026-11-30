@@ -43,6 +43,8 @@ public:
 private:
     static LRESULT CALLBACK Proc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
     LRESULT Handle(UINT message, WPARAM wParam, LPARAM lParam);
+    void SavePlacement();
+    bool RestorePlacement(RECT* rect) const;
     void PaintTo(HDC dc);
     void ReleaseBuffer();
 

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(PulseBarWindows VERSION 0.1.0 LANGUAGES CXX)
+project(PulseBarWindows VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -36,7 +36,7 @@ add_executable(PulseBar WIN32
   src/autostart.cpp
 )
 target_link_libraries(PulseBar PRIVATE
-  pulsebar_core user32 gdi32 shell32 advapi32 iphlpapi psapi ws2_32)
+  pulsebar_core user32 gdi32 shell32 advapi32 iphlpapi psapi ws2_32 pdh)
 target_compile_definitions(PulseBar PRIVATE UNICODE _UNICODE)
 target_include_directories(PulseBar PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 

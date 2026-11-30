@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cwctype>
+#include <iterator>
 #include <unordered_map>
 
 #ifndef _WIN32_WINNT
@@ -57,6 +58,19 @@ NtQueryFn LoadQuery() {
     return function;
 }
 
+std::wstring ResolveImagePath(std::uint32_t pid) {
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (!process) return {};
+    wchar_t buffer[MAX_PATH * 2] = {};
+    DWORD size = static_cast<DWORD>(std::size(buffer));
+    std::wstring path;
+    if (QueryFullProcessImageNameW(process, 0, buffer, &size) != FALSE) {
+        path.assign(buffer, size);
+    }
+    CloseHandle(process);
+    return path;
+}
+
 std::wstring Lowercase(std::wstring value) {
     std::transform(value.begin(), value.end(), value.begin(),
                    [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
@@ -73,6 +87,8 @@ struct ProcessSampler::Impl {
         std::uint64_t cpuTicks = 0;
     };
     std::unordered_map<std::uint32_t, Previous> previous;
+    // name -> executable path (empty string means "tried, unavailable").
+    std::unordered_map<std::wstring, std::wstring> paths;
     std::int64_t previousMs = 0;
     double lastCostMicros = 0.0;
 };
@@ -112,6 +128,7 @@ ProcessSnapshot ProcessSampler::Tick() {
 
     struct Aggregate {
         std::wstring name;
+        std::wstring path;
         double cpu = 0.0;
         std::uint64_t memory = 0;
         int count = 0;
@@ -139,8 +156,16 @@ ProcessSnapshot ProcessSampler::Tick() {
 
             next[pid] = Impl::Previous{createTime, cpuTicks};
 
-            Aggregate& aggregate = groups[Lowercase(name)];
+            const std::wstring key = Lowercase(name);
+            auto pathIt = impl_->paths.find(key);
+            if (pathIt == impl_->paths.end()) {
+                if (impl_->paths.size() > 512) impl_->paths.clear();
+                pathIt = impl_->paths.emplace(key, ResolveImagePath(pid)).first;
+            }
+
+            Aggregate& aggregate = groups[key];
             if (aggregate.name.empty()) aggregate.name = name;
+            if (aggregate.path.empty() && !pathIt->second.empty()) aggregate.path = pathIt->second;
             aggregate.count += 1;
             aggregate.memory += static_cast<std::uint64_t>(entry->WorkingSetPrivateSize.QuadPart);
 
@@ -164,6 +189,7 @@ ProcessSnapshot ProcessSampler::Tick() {
     for (auto& pair : groups) {
         ProcessEntry entry;
         entry.name = pair.second.name;
+        entry.path = pair.second.path;
         entry.cpuPercent = pair.second.cpu;
         entry.memoryBytes = pair.second.memory;
         entry.processCount = pair.second.count;

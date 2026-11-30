@@ -1,9 +1,12 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace pulsebar {
+
+struct GpuProbe;
 
 struct CpuCoreTicks {
     std::uint64_t idle = 0;
@@ -25,6 +28,8 @@ struct Sample {
     double disk = 0.0;
     std::uint64_t diskFree = 0;
     std::uint64_t diskTotal = 0;
+    bool gpuValid = false;
+    double gpu = 0.0;
     bool batteryValid = false;
     int batteryPercent = 0;
     bool onAC = false;
@@ -64,6 +69,10 @@ private:
 
     wchar_t systemDrive_[4] = L"C:\\";
     double lastCostMicros_ = 0.0;
+    std::unique_ptr<GpuProbe> gpu_;
+    double lastGpuMs_ = 0.0;
+    bool gpuValid_ = false;
+    double gpuValue_ = 0.0;
 };
 
 }  // namespace pulsebar

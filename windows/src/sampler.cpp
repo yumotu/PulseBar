@@ -11,10 +11,13 @@
 #include <windows.h>
 #include <iphlpapi.h>
 #include <netioapi.h>  // MIB_IF_TABLE2 / GetIfTable2 / FreeMibTable
+#include <pdh.h>
+#include <pdhmsg.h>
 
 #include "sampler.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "metrics.h"
 
@@ -43,9 +46,87 @@ NtQuerySystemInformationFn LoadNtQuery() {
     return function;
 }
 
+// Pulls the adapter identity out of an instance name such as
+// pid_1234_luid_0x00000000_0x0000D5B3_phys_0_eng_0_engtype_3D
+std::wstring LuidKey(const std::wstring& instance) {
+    const size_t start = instance.find(L"luid_");
+    if (start == std::wstring::npos) return instance;
+    size_t end = instance.find(L"_phys", start);
+    if (end == std::wstring::npos) end = instance.size();
+    return instance.substr(start, end - start);
+}
+
 }  // namespace
 
 namespace pulsebar {
+
+struct GpuProbe {
+    PDH_HQUERY query = nullptr;
+    PDH_HCOUNTER counter = nullptr;
+    bool opened = false;
+
+    ~GpuProbe() {
+        if (query) PdhCloseQuery(query);
+    }
+
+    bool Open() {
+        if (opened) return counter != nullptr;
+        opened = true;
+        if (PdhOpenQueryW(nullptr, 0, &query) != ERROR_SUCCESS) {
+            query = nullptr;
+            return false;
+        }
+        if (PdhAddEnglishCounterW(query, L"\\GPU Engine(*engtype_3D)\\Utilization Percentage", 0,
+                                  &counter) != ERROR_SUCCESS) {
+            PdhCloseQuery(query);
+            query = nullptr;
+            counter = nullptr;
+            return false;
+        }
+        // The first record only establishes the interval; values arrive on the
+        // next collect.
+        PdhCollectQueryData(query);
+        return true;
+    }
+
+    // Returns the busiest adapter's 3D utilisation in 0..1, or -1 when the
+    // driver does not publish the counter.
+    double Read() {
+        if (!Open() || !counter) return -1.0;
+        if (PdhCollectQueryData(query) != ERROR_SUCCESS) return -1.0;
+
+        DWORD size = 0;
+        DWORD count = 0;
+        PDH_STATUS status =
+            PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &size, &count, nullptr);
+        if (status != PDH_MORE_DATA || size == 0) return -1.0;
+
+        std::vector<unsigned char> buffer(size);
+        auto* items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer.data());
+        status = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &size, &count, items);
+        if (status != ERROR_SUCCESS) return -1.0;
+
+        std::vector<std::pair<std::wstring, double>> adapters;
+        for (DWORD i = 0; i < count; ++i) {
+            if (items[i].FmtValue.CStatus != ERROR_SUCCESS) continue;
+            const std::wstring key = LuidKey(items[i].szName ? items[i].szName : L"");
+            bool merged = false;
+            for (auto& adapter : adapters) {
+                if (adapter.first == key) {
+                    adapter.second += items[i].FmtValue.doubleValue;
+                    merged = true;
+                    break;
+                }
+            }
+            if (!merged) adapters.emplace_back(key, items[i].FmtValue.doubleValue);
+        }
+        if (adapters.empty()) return -1.0;
+
+        double best = 0.0;
+        for (const auto& adapter : adapters) best = std::max(best, adapter.second);
+        return std::min(1.0, best / 100.0);
+    }
+};
 
 Sampler::Sampler() {
     LARGE_INTEGER frequency{};
@@ -214,6 +295,20 @@ Sample Sampler::Tick() {
         sample.disk = 1.0 - static_cast<double>(available.QuadPart) / static_cast<double>(total.QuadPart);
         sample.diskValid = true;
     }
+
+    // --- GPU --------------------------------------------------------------
+    // PDH publishes at about 1 Hz and a collect costs a few hundred
+    // microseconds, so sample every two seconds and reuse the value between.
+    const double nowMs = static_cast<double>(GetTickCount64());
+    if (nowMs - lastGpuMs_ >= 2000.0) {
+        lastGpuMs_ = nowMs;
+        if (!gpu_) gpu_ = std::make_unique<GpuProbe>();
+        const double value = gpu_->Read();
+        gpuValid_ = value >= 0.0;
+        if (gpuValid_) gpuValue_ = value;
+    }
+    sample.gpuValid = gpuValid_;
+    sample.gpu = gpuValue_;
 
     // --- battery / uptime ------------------------------------------------
     SYSTEM_POWER_STATUS power{};

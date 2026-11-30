@@ -3,8 +3,8 @@
 Windows 版与 macOS 版是同一个产品、同一套视觉语言，但形态按 Windows 的习惯重新落位：
 任务栏停靠条负责“一瞥”，托盘负责“入口”，弹出面板负责“细看”。
 
-当前进度：v0.1 骨架（停靠条 + 托盘 + 采样 + 基准测试）。面板、应用排行、主窗口在
-后续版本。
+当前进度：0.2.0，未签名预览版——停靠条、面板、主窗口、应用排行、GPU 计数、Caps Lock 手势、
+全屏暂停、设置页、开机自启都已经实现并在 CI 上构建。
 
 ## 为什么是 C++ / Win32 / GDI
 
@@ -87,10 +87,13 @@ macOS 上无法编译 Win32 部分；CI（`.github/workflows/windows.yml`）承�
 在 `tests` 里断言不重叠、不越界、随 DPI 缩放），所以两个表面的数字和排版不会各走各的。
 
 应用排行每 2 秒采样一次（`NtQuerySystemInformation(SystemProcessInformation)` 一次调用拿全部进程，
-不逐个 OpenProcess），按可执行文件聚合，CPU 100% = 占满一个逻辑核心。
+不逐个 OpenProcess），按可执行文件聚合，CPU 100% = 占满一个逻辑核心；行首图标按可执行文件路径
+懒加载并缓存，同一个 exe 只解析一次路径。
 
-GPU 卡片目前显示 `—`：Windows 侧还没接入 GPU 计数（PDH 的 `GPU Engine` 计数器要单独处理按引擎去重），
-这一项与 macOS 版暂不对齐。
+GPU 卡片显示最忙那块适配器的 3D 利用率，数据来自 PDH 的 `\GPU Engine(*engtype_3D)\Utilization Percentage`，
+按适配器（LUID）求和、取最大值，每 2 秒采一次；显卡名来自 `EnumDisplayDevices`。驱动不发布该计数器时显示 `—`。
+
+主窗口会记住上次的位置和大小（存 `HKCU\Software\PulseBar`）；如果那块屏幕已经不在，会退回屏幕中央。
 
 ## 命令行
 
@@ -100,6 +103,7 @@ GPU 卡片目前显示 `—`：Windows 侧还没接入 GPU 计数（PDH 的 `GPU
 | `--snapshot` | 打印一次采样 JSON，用于报障与 CI 冒烟 |
 | `--interval <ms>` | 采样间隔，500–5000，默认 1000 |
 | `--ime-info` | 打印检测到的拼音切换键、布局数、解析后的切换方式、是否受限权限 |
+| `--version` | 打印版本号 |
 
 ## Caps Lock 与全屏暂停
 
@@ -135,6 +139,7 @@ GPU 卡片目前显示 `—`：Windows 侧还没接入 GPU 计数（PDH 的 `GPU
 | 内存 | `GlobalMemoryStatusEx`，已用 = 总量 − 可用 | 可用含待命页，与任务管理器“使用中”可能差几百 MB |
 | 磁盘 | `GetDiskFreeSpaceExW`（系统盘） | macOS 用 Data 卷，这里用系统盘 |
 | 网络 | `GetBestInterfaceEx` 选默认路由网卡 + `GetIfTable2` 64 位计数器 | 等价：不重复累计 VPN |
+| GPU | PDH `\GPU Engine(*engtype_3D)\Utilization Percentage`，按适配器求和后取最忙的一个，每 2 秒一次 | 与 macOS 一样显示最高负载设备；驱动不发布计数器时显示 `—` |
 | 电池 | `GetSystemPowerStatus` | 台式机自动隐藏 |
 | 温度 | 无可靠公开源 | 暂不提供，显示 `—`，不猜 |
 
@@ -150,11 +155,11 @@ macOS 版一致，因为它们是产品口径而不是实现细节。
 - 「键盘布局」方式要求系统里至少装了两套键盘布局；「Shift」方式在个别应用里会带出选区副作用。
 - 停靠条背景取主题色，不跟随任务栏自定义配色；做成半透明需要分层窗口，与 GDI 文字冲突。
 - 任务栏右键菜单由 `Shell_TrayWnd` + `TrayNotifyWnd` 定位，Windows 大版本更新需回归。
-- 托盘左键当前切换停靠条显示，v0.2 改为打开面板。
+- 排行没有进程级磁盘 IO，只有 CPU 与内存两个排序维度。
 
 ## 路线
 
-- **v0.1**（当前）：停靠条 + 托盘 + 采样 + Caps Lock 手势 + 全屏暂停 + `--benchmark` /
-  `--snapshot` / `--ime-info`。
-- **v0.2**：弹出面板（四卡 + 网络 + 机器条）、应用排行、把这些开关搬进设置页。
-- **v0.3**：主窗口（两列）、MSIX 打包、Authenticode 签名。
+- **v0.2.0**（当前）：停靠条 + 面板 + 主窗口 + 应用排行（图标、CPU/内存排序）+ GPU 计数 +
+  Caps Lock 手势 + 全屏暂停 + 设置页 + 开机自启 + 窗口位置记忆。
+- **下一版**：进程级磁盘 IO、面板里直接切排序、多显示器下选择停靠条所在屏幕、MSIX 打包与
+  Authenticode 签名。

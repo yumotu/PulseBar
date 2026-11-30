@@ -5,6 +5,23 @@ namespace {
 
 constexpr wchar_t kPanelClass[] = L"PulseBar.Panel";
 constexpr wchar_t kWindowClass[] = L"PulseBar.Window";
+constexpr wchar_t kSettingsKey[] = L"Software\\PulseBar";
+
+bool ReadDword(const wchar_t* name, DWORD* value) {
+    DWORD size = sizeof(*value);
+    return RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, name, RRF_RT_REG_DWORD, nullptr, value,
+                        &size) == ERROR_SUCCESS;
+}
+
+void WriteDword(const wchar_t* name, DWORD value) {
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kSettingsKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key,
+                        nullptr) != ERROR_SUCCESS) {
+        return;
+    }
+    RegSetValueExW(key, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof(value));
+    RegCloseKey(key);
+}
 
 }  // namespace
 
@@ -80,18 +97,58 @@ void DashboardWindow::ShowPanelAboveTaskbar() {
     SetForegroundWindow(hwnd_);
 }
 
+void DashboardWindow::SavePlacement() {
+    if (!wide_ || !hwnd_) return;
+    WINDOWPLACEMENT placement{};
+    placement.length = sizeof(placement);
+    if (!GetWindowPlacement(hwnd_, &placement)) return;
+    if (placement.showCmd == SW_SHOWMINIMIZED) return;
+
+    const RECT& rect = placement.rcNormalPosition;
+    WriteDword(L"WindowX", static_cast<DWORD>(rect.left));
+    WriteDword(L"WindowY", static_cast<DWORD>(rect.top));
+    WriteDword(L"WindowWidth", static_cast<DWORD>(rect.right - rect.left));
+    WriteDword(L"WindowHeight", static_cast<DWORD>(rect.bottom - rect.top));
+}
+
+bool DashboardWindow::RestorePlacement(RECT* rect) const {
+    if (!rect) return false;
+    DWORD x = 0;
+    DWORD y = 0;
+    DWORD width = 0;
+    DWORD height = 0;
+    if (!ReadDword(L"WindowX", &x) || !ReadDword(L"WindowY", &y) || !ReadDword(L"WindowWidth", &width) ||
+        !ReadDword(L"WindowHeight", &height)) {
+        return false;
+    }
+    if (width < 600 || height < 400 || width > 8000 || height > 8000) return false;
+
+    RECT candidate{static_cast<LONG>(x), static_cast<LONG>(y),
+                   static_cast<LONG>(x + width), static_cast<LONG>(y + height)};
+    // A monitor may have been unplugged since the rectangle was stored.
+    if (!MonitorFromRect(&candidate, MONITOR_DEFAULTTONULL)) return false;
+    *rect = candidate;
+    return true;
+}
+
 void DashboardWindow::ShowCentered() {
     if (!hwnd_) return;
     if (!IsWindowVisible(hwnd_)) {
-        RECT frame{};
-        GetWindowRect(hwnd_, &frame);
-        const int width = frame.right - frame.left;
-        const int height = frame.bottom - frame.top;
-        RECT work{};
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-        const int left = work.left + ((work.right - work.left) - width) / 2;
-        const int top = work.top + ((work.bottom - work.top) - height) / 2;
-        SetWindowPos(hwnd_, nullptr, left, top, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+        RECT stored{};
+        if (RestorePlacement(&stored)) {
+            SetWindowPos(hwnd_, nullptr, stored.left, stored.top, stored.right - stored.left,
+                         stored.bottom - stored.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        } else {
+            RECT frame{};
+            GetWindowRect(hwnd_, &frame);
+            const int width = frame.right - frame.left;
+            const int height = frame.bottom - frame.top;
+            RECT work{};
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+            const int left = work.left + ((work.right - work.left) - width) / 2;
+            const int top = work.top + ((work.bottom - work.top) - height) / 2;
+            SetWindowPos(hwnd_, nullptr, left, top, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+        }
     }
     ShowWindow(hwnd_, SW_SHOW);
     SetForegroundWindow(hwnd_);
@@ -191,8 +248,12 @@ LRESULT DashboardWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
             if (wParam == VK_ESCAPE && !wide_) Hide();
             return 0;
         case WM_CLOSE:
+            SavePlacement();
             Hide();
             if (wide_ && onClose) onClose();
+            return 0;
+        case WM_DESTROY:
+            SavePlacement();
             return 0;
         case WM_GETMINMAXINFO: {
             auto* info = reinterpret_cast<MINMAXINFO*>(lParam);

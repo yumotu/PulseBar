@@ -1,6 +1,8 @@
 #include "dashboard.h"
 
 #include <algorithm>
+#include <shellapi.h>
+#include <unordered_map>
 
 #include "format.h"
 #include "layout.h"
@@ -9,6 +11,40 @@
 
 namespace pulsebar {
 namespace {
+
+// Executable icons, loaded once per path. The cache is UI-thread only.
+class IconCache {
+public:
+    ~IconCache() {
+        for (auto& entry : icons_) {
+            if (entry.second) DestroyIcon(entry.second);
+        }
+    }
+
+    HICON Get(const std::wstring& path) {
+        if (path.empty()) return nullptr;
+        const auto found = icons_.find(path);
+        if (found != icons_.end()) return found->second;
+
+        HICON icon = nullptr;
+        SHFILEINFOW info{};
+        if (SHGetFileInfoW(path.c_str(), 0, &info, sizeof(info), SHGFI_ICON | SHGFI_LARGEICON) &&
+            info.hIcon) {
+            icon = info.hIcon;
+        }
+        if (icons_.size() > 256) return icon;
+        icons_.emplace(path, icon);
+        return icon;
+    }
+
+private:
+    std::unordered_map<std::wstring, HICON> icons_;
+};
+
+IconCache& Icons() {
+    static IconCache cache;
+    return cache;
+}
 
 std::wstring CpuPercent(double percentValue) {
     if (!(percentValue >= 0.0) || percentValue != percentValue) return L"\u2014";
@@ -141,10 +177,17 @@ void DrawRanking(HDC dc, const Fonts& fonts, const Theme& theme, const LayoutRec
         const RECT row{rect.x + px(10), y, rect.right() - px(10), y + rowHeight};
 
         const RECT tile{row.left + px(2), y + px(5), row.left + px(2) + px(20), y + px(5) + px(20)};
-        FillRounded(dc, tile, px(6), Blend(theme.text, theme.background, 0.08), Blend(theme.text, theme.background, 0.08));
-        std::wstring initial = entry.name.empty() ? L"?" : entry.name.substr(0, 1);
-        DrawTextBlock(dc, initial, tile, fonts.caption(), theme.muted,
-                      DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        HICON icon = Icons().Get(entry.path);
+        if (icon) {
+            DrawIconEx(dc, tile.left, tile.top, icon, tile.right - tile.left, tile.bottom - tile.top,
+                       0, nullptr, DI_NORMAL);
+        } else {
+            FillRounded(dc, tile, px(6), Blend(theme.text, theme.background, 0.08),
+                        Blend(theme.text, theme.background, 0.08));
+            std::wstring initial = entry.name.empty() ? L"?" : entry.name.substr(0, 1);
+            DrawTextBlock(dc, initial, tile, fonts.caption(), theme.muted,
+                          DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
 
         const RECT nameRect{row.left + px(30), row.top, row.right - px(96), row.bottom};
         DrawTextBlock(dc, entry.name, nameRect, fonts.body(), theme.text,
@@ -237,7 +280,8 @@ void PaintDashboard(HDC dc, int width, int height, bool wide, const DashboardDat
     DrawCard(dc, fonts, theme, layout.cards[1], scale, L"内存", PercentText(data.memory, data.memoryValid),
              memoryDetail, Blend(RGB(0x94, 0x5C, 0xDB), theme.background, 1.0), memoryData, count, 1.0);
 
-    DrawCard(dc, fonts, theme, layout.cards[2], scale, L"GPU", L"\u2014", L"驱动数据未接入",
+    DrawCard(dc, fonts, theme, layout.cards[2], scale, L"GPU", PercentText(data.gpu, data.gpuValid),
+             data.gpuName.empty() ? L"驱动未提供占用数据" : data.gpuName,
              Blend(RGB(0x1F, 0xA8, 0x7A), theme.background, 1.0), nullptr, 0, 1.0);
 
     std::wstring diskDetail = L"正在读取磁盘…";

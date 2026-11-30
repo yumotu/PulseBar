@@ -37,6 +37,9 @@ struct DashboardData {
     bool memoryValid = true;
     double disk = 0.0;
     bool diskValid = true;
+    double gpu = 0.0;
+    bool gpuValid = false;
+    std::wstring gpuName;
     std::uint64_t memoryUsed = 0;
     std::uint64_t memoryTotal = 0;
     std::uint64_t diskFree = 0;

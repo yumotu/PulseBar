@@ -10,6 +10,7 @@ enum class SortMode { Cpu = 0, Memory = 1 };
 
 struct ProcessEntry {
     std::wstring name;          // executable base name, grouped
+    std::wstring path;          // representative executable path, for the icon
     double cpuPercent = 0.0;    // 100 = one fully busy logical core
     std::uint64_t memoryBytes = 0;
     int processCount = 0;
