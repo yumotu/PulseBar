@@ -2,13 +2,23 @@ import Combine
 import Foundation
 import PulseCore
 
-/// Conversation spend shown at the bottom of the quota page. This stage only serves fixtures;
-/// the live reader over local session records follows once the section's mock is approved.
+/// Conversation spend shown at the bottom of the quota page. Live mode indexes local session
+/// records on a background queue; fixture mode drives the demo and previews.
 final class ConversationStore: ObservableObject {
     @Published private(set) var report: ConversationReport
 
-    private var fixture: ConversationFixture
-    private(set) var period: ConversationPeriod
+    private let client = ConversationClient()
+    private let queue = DispatchQueue(label: "local.pulsebar.conversation", qos: .utility)
+    private var fixture: ConversationFixture?
+    private var period: ConversationPeriod
+    private var generation = 0
+    private var lastAttempt: Date?
+
+    init() {
+        fixture = nil
+        period = .today
+        report = ConversationReport(period: .today, state: .loading)
+    }
 
     init(fixture: ConversationFixture, period: ConversationPeriod = .today, now: Date = Date()) {
         self.fixture = fixture
@@ -16,18 +26,57 @@ final class ConversationStore: ObservableObject {
         report = ConversationFixtures.make(fixture, period: period, now: now)
     }
 
-    func setPeriod(_ period: ConversationPeriod) {
-        guard period != self.period else { return }
-        self.period = period
-        report = ConversationFixtures.make(fixture, period: period)
+    // MARK: - Live
+
+    /// The popover opened; figures are recounted when they are older than the refresh window.
+    func setActive(_ active: Bool) {
+        guard fixture == nil, active else { return }
+        refreshIfStale()
     }
 
-    func load(_ fixture: ConversationFixture) {
-        self.fixture = fixture
-        report = ConversationFixtures.make(fixture, period: period)
+    func refreshIfStale(now: Date = Date()) {
+        guard fixture == nil else { return }
+        if let lastAttempt, now.timeIntervalSince(lastAttempt) < 300 { return }
+        refresh()
     }
 
     func refresh() {
+        if let fixture {
+            report = ConversationFixtures.make(fixture, period: period)
+            return
+        }
+        generation += 1
+        let generation = self.generation
+        let period = self.period
+        if report.models.isEmpty {
+            report = ConversationReport(period: period, state: .loading)
+        }
+        queue.async { [weak self] in
+            guard let self else { return }
+            let result = self.client.fetch(period: period)
+            DispatchQueue.main.async {
+                guard generation == self.generation else { return }
+                self.lastAttempt = Date()
+                if self.period == period { self.report = result }
+            }
+        }
+    }
+
+    func setPeriod(_ period: ConversationPeriod) {
+        guard period != self.period else { return }
+        self.period = period
+        if let fixture {
+            report = ConversationFixtures.make(fixture, period: period)
+            return
+        }
+        report = ConversationReport(period: period, state: .loading)
+        refresh()
+    }
+
+    // MARK: - Fixtures
+
+    func load(_ fixture: ConversationFixture) {
+        self.fixture = fixture
         report = ConversationFixtures.make(fixture, period: period)
     }
 }

@@ -119,7 +119,10 @@ struct QuotaView: View {
                 }
             }
             Spacer(minLength: 4)
-            Button(action: quota.refresh) {
+            Button {
+                quota.refresh()
+                conversation?.refresh()
+            } label: {
                 SpinningRefreshIcon(spinning: quota.refreshing)
                     .frame(width: 24, height: 24)
                     .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))

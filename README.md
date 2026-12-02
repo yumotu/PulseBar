@@ -49,6 +49,16 @@ bash Scripts/install.sh
 - 只用新取的订阅数据判定：离线、失败、加载中或占位状态不触发；Quit 后重启不会重复提醒。窗口重置（重置时间变化，或剩余比例明显回升）后重新计一次。
 - 默认开启，可在偏好设置 →“额度提醒”关闭。“发送测试提醒”会请求系统通知权限并立即发一条示例；若曾拒绝，需在系统设置 → 通知中允许 PulseBar。Demo 与截图模式不会读写已提醒记录。
 
+### 对话消耗（1.3.0）
+
+- 额度页底部统计“今天 / 近 7 天”的 token 消耗，按应用与模型分组。来源都是本机已有记录：
+  - Claude Code：`~/.claude/projects/**/*.jsonl` 的 assistant 消息，按 `message.id` 去重并保留用量最大的一条；
+  - Codex：`~/.codex/sessions/**/*.jsonl` 的 `token_count` 增量，输入扣除缓存命中部分；
+  - Antigravity / dsh：cc-switch `proxy_request_logs` 中 `agy_session` / `dsh_session` 的请求行。不使用 proxy 行，避免与这两个应用自身的会话记录重复。
+- 输入为未命中缓存的输入 token，缓存读取单列；“轮次”是各来源自己记录的消息 / 模型调用 / 请求数，同一会话可能使用多个模型。
+- 首次统计解析近 7 天变更过的会话文件（本机约 10 秒），之后按文件修改时间与大小缓存到 `~/Library/Caches/local.pulsebar.monitor/conversation-index.json`，只重读变化的文件（约 0.1–0.4 秒）。只读取用量字段，不读取对话正文，也不新增网络请求。
+- 打开面板、切换周期或点击刷新时重新统计；面板关闭时不统计。文件缺失或个别来源读取失败时会显示其余数据，并列出失败原因。
+
 ## 指标
 
 | 指标 | 采集方式与含义 |
@@ -90,6 +100,8 @@ dist/PulseBar.app/Contents/MacOS/PulseBar --show-quota --preview /tmp/PulseBar-q
 dist/PulseBar.app/Contents/MacOS/PulseBar --show-settings --preview /tmp/PulseBar-settings.png --preview-height 1080
 dist/PulseBar.app/Contents/MacOS/PulseBar --status-preview /tmp/PulseBar-status.png --fixture normal
 dist/PulseBar.app/Contents/MacOS/PulseBar --quota-alerts-check --fixture normal
+dist/PulseBar.app/Contents/MacOS/PulseBar --conversation-diagnose --period today
+dist/PulseBar.app/Contents/MacOS/PulseBar --conversation-diagnose --period week --at 2026-12-01T15:59:59Z
 bash Scripts/quota-preview.sh
 dist/PulseBar.app/Contents/MacOS/PulseBar --quota-demo
 ```
@@ -98,9 +110,9 @@ dist/PulseBar.app/Contents/MacOS/PulseBar --quota-demo
 
 ## 代码
 
-- `Sources/PulseCore`：数据模型、系统采集、差值计算、格式化；模型额度的数据结构与各来源的解析。
+- `Sources/PulseCore`：数据模型、系统采集、差值计算、格式化；模型额度的数据结构与各来源的解析；对话消耗的记录、聚合与本地记录解析。
 - `Sources/CPlatform`：主路由接口的 64 位网络计数器。
-- `Sources/PulseBar`：菜单栏、中文面板、偏好设置、登录启动；模型额度的取数（凭据读取、官方用量接口、agy 子进程、cc-switch 只读查询）。
-- `Tests/PulseCoreTests`：计数器回绕、重置、内存口径、真实硬件采样；额度解析与格式化测试。
+- `Sources/PulseBar`：菜单栏、中文面板、偏好设置、登录启动；模型额度的取数（凭据读取、官方用量接口、agy 子进程、cc-switch 只读查询）；会话文件的增量索引与 cc-switch 会话行查询。
+- `Tests/PulseCoreTests`：计数器回绕、重置、内存口径、真实硬件采样；额度解析与格式化、提醒阈值、对话消耗解析与聚合测试。
 
 GPU 字段参考 [Stats](https://github.com/exelban/stats)，相关 MIT 许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

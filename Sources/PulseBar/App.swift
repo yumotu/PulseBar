@@ -28,6 +28,10 @@ enum PulseBarMain {
             checkQuotaAlerts(arguments)
             return
         }
+        if arguments.contains("--conversation-diagnose") {
+            diagnoseConversation(arguments)
+            return
+        }
         if let index = arguments.firstIndex(of: "--status-preview"), arguments.indices.contains(index + 1) {
             statusPreview(arguments, path: arguments[index + 1])
             return
@@ -164,6 +168,38 @@ enum PulseBarMain {
         }
     }
 
+    // Prints the live conversation totals from local session records; no content or credentials.
+    private static func diagnoseConversation(_ arguments: [String]) {
+        let name: String
+        if let index = arguments.firstIndex(of: "--period"), arguments.indices.contains(index + 1) {
+            name = arguments[index + 1]
+        } else {
+            name = "today"
+        }
+        guard let period = ConversationPeriod(rawValue: name) else {
+            fputs("未知的统计周期「\(name)」，可选：today | week\n", stderr)
+            exit(2)
+        }
+        var now = Date()
+        if let index = arguments.firstIndex(of: "--at"), arguments.indices.contains(index + 1) {
+            guard let date = ConversationParsing.date(from: arguments[index + 1]) else {
+                fputs("无法解析 --at 时间「\(arguments[index + 1])」，请用 ISO 8601\n", stderr)
+                exit(2)
+            }
+            now = date
+        }
+        let report = ConversationClient().fetch(period: period, now: now)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+            print(text)
+        } else {
+            fputs("无法编码消耗数据\n", stderr)
+            exit(2)
+        }
+    }
+
     // Read-only: reports whether the bundle may post notifications without asking for permission.
     private static func notificationAuthorization() -> String {
         guard Bundle.main.bundleIdentifier != nil else { return "不可用（没有应用包）" }
@@ -192,6 +228,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private lazy var quota: QuotaStore = {
         if let fixture = Self.fixtureArgument(in: CommandLine.arguments) { return QuotaStore(fixture: fixture) }
         return QuotaStore()
+    }()
+    private lazy var conversation: ConversationStore = {
+        if Self.fixtureArgument(in: CommandLine.arguments) != nil { return ConversationStore(fixture: .normal) }
+        return ConversationStore()
     }()
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
@@ -278,7 +318,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         preferences.$metrics.sink { [weak self] metrics in self?.quota.setBackgroundEnabled(metrics.contains("quota")) }
             .store(in: &subscriptions)
         updateStatus()
-        if args.contains("--show-quota") { quota.setActive(true) }
+        if args.contains("--show-quota") {
+            quota.setActive(true)
+            conversation.setActive(true)
+        }
 
         if let render {
             // The full panel needs a moment for real readings; a fixture page is complete at once.
@@ -290,8 +333,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    func popoverDidShow(_ notification: Notification) { quota.setActive(true) }
-    func popoverDidClose(_ notification: Notification) { quota.setActive(false) }
+    func popoverDidShow(_ notification: Notification) {
+        quota.setActive(true)
+        conversation.setActive(true)
+    }
+    func popoverDidClose(_ notification: Notification) {
+        quota.setActive(false)
+        conversation.setActive(false)
+    }
 
     private static func doubleArgument(_ flag: String, in args: [String]) -> TimeInterval? {
         guard let index = args.firstIndex(of: flag), args.indices.contains(index + 1) else { return nil }
@@ -347,7 +396,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func dashboard(height: CGFloat = 692) -> DashboardView {
-        DashboardView(store: store, preferences: preferences, quota: quota, panelHeight: height, openActivityMonitor: { [weak self] in
+        DashboardView(store: store, preferences: preferences, quota: quota, panelHeight: height,
+                      conversation: conversation, openActivityMonitor: { [weak self] in
             self?.popover.performClose(nil)
             NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))
         }, quit: { NSApp.terminate(nil) })
