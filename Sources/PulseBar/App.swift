@@ -201,15 +201,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let args = CommandLine.arguments
         if let path = Self.demoPreviewPath(in: args) {
             let fixture = Self.fixtureArgument(in: args) ?? .normal
+            let consumption = Self.consumptionFixture(in: args)
             let dark = args.contains("--dark")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                QuotaDemo.renderPreview(fixture: fixture, dark: dark, path: path)
+                QuotaDemo.renderPreview(fixture: fixture, consumption: consumption, dark: dark, path: path)
             }
             return
         }
         if args.contains("--quota-demo") {
             let fixture = Self.fixtureArgument(in: args) ?? .normal
-            QuotaDemo.open(fixture: fixture, dark: args.contains("--dark"))
+            QuotaDemo.open(fixture: fixture, consumption: Self.consumptionFixture(in: args),
+                           dark: args.contains("--dark"))
             return
         }
 
@@ -220,10 +222,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let render: (() -> Void)?
         if let index = args.firstIndex(of: "--quota-preview"), args.indices.contains(index + 2) {
             let fixture = Self.fixture(args[index + 1])
+            let consumption = Self.consumptionFixture(in: args)
+            let period = Self.consumptionPeriod(in: args)
+            let height = CGFloat(Self.doubleArgument("--preview-height", in: args) ?? 692)
             let dark = args.contains("--dark")
             let path = args[index + 2]
             guard path != "--dark" else { Self.usage("--quota-preview <fixture> <path> [--dark]") }
-            render = { QuotaPreview.render(fixture: fixture, dark: dark, path: path) }
+            render = {
+                QuotaPreview.render(fixture: fixture, consumption: consumption, period: period,
+                                    height: height, dark: dark, path: path)
+            }
         } else if let index = args.firstIndex(of: "--preview"), args.indices.contains(index + 1) {
             let path = args[index + 1]
             render = { [weak self] in self?.renderPreview(path: path) }
@@ -299,6 +307,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private static func fixture(_ name: String) -> QuotaFixture {
         guard let fixture = QuotaFixture(rawValue: name) else { usage("未知的 fixture「\(name)」") }
         return fixture
+    }
+
+    private static func consumptionFixture(in args: [String]) -> ConversationFixture {
+        guard let index = args.firstIndex(of: "--consumption") else { return .normal }
+        guard args.indices.contains(index + 1) else { usage("--consumption <fixture>") }
+        let name = args[index + 1]
+        guard let fixture = ConversationFixture(rawValue: name) else {
+            let names = ConversationFixture.allCases.map(\.rawValue).joined(separator: " | ")
+            usage("未知的消耗场景「\(name)」，可选：\(names)")
+        }
+        return fixture
+    }
+
+    private static func consumptionPeriod(in args: [String]) -> ConversationPeriod {
+        guard let index = args.firstIndex(of: "--consumption-period") else { return .today }
+        guard args.indices.contains(index + 1) else { usage("--consumption-period <today|week>") }
+        let name = args[index + 1]
+        guard let period = ConversationPeriod(rawValue: name) else {
+            usage("未知的消耗周期「\(name)」，可选：today | week")
+        }
+        return period
     }
 
     private static func usage(_ problem: String) -> Never {

@@ -3,6 +3,8 @@ import PulseCore
 
 struct QuotaView: View {
     @ObservedObject var quota: QuotaStore
+    // Shown below the quota cards once the conversation section is wired; nil hides it.
+    var conversation: ConversationStore?
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -22,6 +24,10 @@ struct QuotaView: View {
                         VStack(spacing: 10) {
                             ForEach(orderedSources) { source in
                                 sourceView(source, now: now)
+                            }
+                            if let conversation {
+                                ConversationSection(store: conversation)
+                                    .padding(.top, 6)
                             }
                         }
                         .padding(.horizontal, 18)
@@ -661,6 +667,187 @@ struct QuotaView: View {
         .accessibilityElement(children: .combine)
     }
 
+}
+
+// MARK: - Conversation Section
+
+private struct ConversationSection: View {
+    @ObservedObject var store: ConversationStore
+
+    private var report: ConversationReport { store.report }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                Text("对话消耗")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Picker("统计周期", selection: Binding(
+                    get: { store.report.period },
+                    set: { store.setPeriod($0) }
+                )) {
+                    ForEach(ConversationPeriod.allCases) { period in
+                        Text(period.title).tag(period)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(width: 124)
+                .accessibilityIdentifier("conversation.period")
+            }
+            .padding(.horizontal, 2)
+
+            VStack(alignment: .leading, spacing: 10) {
+                stateBody
+
+                if !report.problems.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(report.problems.enumerated()), id: \.offset) { _, problem in
+                            HStack(alignment: .top, spacing: 5) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.orange)
+                                    .padding(.top, 1.5)
+                                Text(problem)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                }
+
+                if !report.footnotes.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(report.footnotes.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.065)))
+        }
+        .accessibilityIdentifier("conversation.section")
+    }
+
+    @ViewBuilder
+    private var stateBody: some View {
+        switch report.state {
+        case .ready:
+            Text("\(QuotaFormat.count(report.sessionCount)) 个会话 · 输入 \(QuotaFormat.tokens(report.totalInput)) · 输出 \(QuotaFormat.tokens(report.totalOutput)) · 缓存读 \(QuotaFormat.tokens(report.totalCacheRead))")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("conversation.summary")
+
+            let groups = report.groupedModels
+            if !groups.isEmpty {
+                VStack(alignment: .leading, spacing: 11) {
+                    ForEach(Array(groups.enumerated()), id: \.element.app) { index, group in
+                        if index > 0 {
+                            Rectangle()
+                                .fill(.primary.opacity(0.06))
+                                .frame(height: 0.5)
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(group.app.title)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            ForEach(group.models) { row in
+                                modelRow(row)
+                            }
+                        }
+                    }
+                }
+            }
+
+        case .loading:
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.75)
+                    .frame(width: 12, height: 12)
+                Text("正在统计本地会话…")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 2)
+
+        case .empty:
+            VStack(alignment: .leading, spacing: 4) {
+                Text(report.period == .today ? "今天没有可统计的会话记录。" : "近 7 天没有可统计的会话记录。")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.primary)
+                Text("可统计 Claude Code、Codex、Antigravity、dsh 的本机会话记录。")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 2)
+
+        case .unavailable(let hint):
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 1)
+                Text(hint)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 2)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private func modelRow(_ row: ConversationModelUsage) -> some View {
+        let countText: String = {
+            if let turns = row.turns {
+                return "会话 \(QuotaFormat.count(row.sessions)) · 轮次 \(QuotaFormat.count(turns))"
+            }
+            return "会话 \(QuotaFormat.count(row.sessions))"
+        }()
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(row.model)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                Text(countText)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .fixedSize()
+            }
+            Text("输入 \(QuotaFormat.tokens(row.inputTokens)) · 输出 \(QuotaFormat.tokens(row.outputTokens)) · 缓存 \(QuotaFormat.tokens(row.cacheReadTokens))")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.9)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(rowIdentifier(row))
+    }
+
+    private func rowIdentifier(_ row: ConversationModelUsage) -> String {
+        let safeModel = row.model.replacingOccurrences(of: " ", with: "-")
+        return "conversation.row.\(row.app.rawValue).\(safeModel)"
+    }
 }
 
 // MARK: - Supporting Views

@@ -21,6 +21,7 @@ struct DashboardView: View {
     // Only offscreen previews change this; the popover is always 692 points tall.
     var panelHeight: CGFloat = 692
     var allowsSystemChanges = true
+    var conversation: ConversationStore? = nil
     var openActivityMonitor: () -> Void
     var quit: () -> Void
 
@@ -36,7 +37,7 @@ struct DashboardView: View {
                 case .applications:
                     ApplicationsView(store: store, preferences: preferences)
                 case .quota:
-                    QuotaView(quota: quota)
+                    QuotaView(quota: quota, conversation: conversation)
                 }
             }
             footer

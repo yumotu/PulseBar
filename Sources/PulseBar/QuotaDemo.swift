@@ -7,8 +7,9 @@ private final class DemoSession: ObservableObject {
     let preferences: Preferences
     let store: MonitorStore
     let quota: QuotaStore
+    let conversation: ConversationStore
 
-    init(fixture: QuotaFixture) {
+    init(fixture: QuotaFixture, consumption: ConversationFixture) {
         let demoDefaults = UserDefaults(suiteName: "local.pulsebar.demo") ?? .standard
         let prefs = Preferences(defaults: demoDefaults)
         let monitor = MonitorStore(preferences: prefs)
@@ -16,6 +17,7 @@ private final class DemoSession: ObservableObject {
         self.preferences = prefs
         self.store = monitor
         self.quota = QuotaStore(fixture: fixture)
+        self.conversation = ConversationStore(fixture: consumption)
     }
 }
 
@@ -23,13 +25,15 @@ struct QuotaDemoView: View {
     static let size = NSSize(width: 484, height: 786)
 
     @State private var fixture: QuotaFixture
+    @State private var consumption: ConversationFixture
     @State private var dark: Bool
     @StateObject private var session: DemoSession
 
-    init(fixture: QuotaFixture = .normal, dark: Bool = false) {
+    init(fixture: QuotaFixture = .normal, consumption: ConversationFixture = .normal, dark: Bool = false) {
         _fixture = State(initialValue: fixture)
+        _consumption = State(initialValue: consumption)
         _dark = State(initialValue: dark)
-        _session = StateObject(wrappedValue: DemoSession(fixture: fixture))
+        _session = StateObject(wrappedValue: DemoSession(fixture: fixture, consumption: consumption))
     }
 
     var body: some View {
@@ -54,16 +58,27 @@ struct QuotaDemoView: View {
 
     private var controlBar: some View {
         HStack(spacing: 12) {
-            Picker("场景", selection: $fixture) {
+            Picker("额度", selection: $fixture) {
                 ForEach(QuotaFixture.allCases) { item in
                     Text(item.title).tag(item)
                 }
             }
             .pickerStyle(.menu)
             .controlSize(.small)
-            .frame(width: 150)
+            .frame(width: 118)
             .onChange(of: fixture) { newFixture in
                 session.quota.load(newFixture)
+            }
+            Picker("消耗", selection: $consumption) {
+                ForEach(ConversationFixture.allCases) { item in
+                    Text(item.title).tag(item)
+                }
+            }
+            .pickerStyle(.menu)
+            .controlSize(.small)
+            .frame(width: 124)
+            .onChange(of: consumption) { newConsumption in
+                session.conversation.load(newConsumption)
             }
             Spacer()
             Toggle("深色", isOn: $dark)
@@ -98,6 +113,7 @@ private struct DemoPanelHost: NSViewRepresentable {
             preferences: session.preferences,
             quota: session.quota,
             allowsSystemChanges: false,
+            conversation: session.conversation,
             openActivityMonitor: {
                 NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))
             },
@@ -120,8 +136,8 @@ enum QuotaDemo {
     private static var window: NSWindow?
     private static var delegate: WindowDelegate?
 
-    static func open(fixture: QuotaFixture, dark: Bool) {
-        let hosting = NSHostingView(rootView: QuotaDemoView(fixture: fixture, dark: dark))
+    static func open(fixture: QuotaFixture, consumption: ConversationFixture = .normal, dark: Bool) {
+        let hosting = NSHostingView(rootView: QuotaDemoView(fixture: fixture, consumption: consumption, dark: dark))
         hosting.frame = NSRect(origin: .zero, size: QuotaDemoView.size)
         let window = NSWindow(
             contentRect: hosting.frame,
@@ -141,8 +157,10 @@ enum QuotaDemo {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    static func renderPreview(fixture: QuotaFixture, dark: Bool, path: String) {
-        PanelSnapshot.write(QuotaDemoView(fixture: fixture, dark: dark), size: QuotaDemoView.size, dark: dark, to: path)
+    static func renderPreview(fixture: QuotaFixture, consumption: ConversationFixture = .normal,
+                              dark: Bool, path: String) {
+        PanelSnapshot.write(QuotaDemoView(fixture: fixture, consumption: consumption, dark: dark),
+                            size: QuotaDemoView.size, dark: dark, to: path)
     }
 
     private final class WindowDelegate: NSObject, NSWindowDelegate {
