@@ -21,6 +21,9 @@ final class QuotaStore: ObservableObject {
     private static let fastInterval: TimeInterval = 300
     private static let slowInterval: TimeInterval = 1800
 
+    /// Demo and preview runs must never advance the reminders that belong to the live app.
+    var usesFixtures: Bool { fixture != nil }
+
     init() {
         fixture = nil
         sources = QuotaCatalog.order.map { QuotaCatalog.placeholder($0) }

@@ -18,6 +18,8 @@ struct DashboardView: View {
     @ObservedObject var store: MonitorStore
     @ObservedObject var preferences: Preferences
     @ObservedObject var quota: QuotaStore
+    // Only offscreen previews change this; the popover is always 692 points tall.
+    var panelHeight: CGFloat = 692
     var allowsSystemChanges = true
     var openActivityMonitor: () -> Void
     var quit: () -> Void
@@ -39,7 +41,7 @@ struct DashboardView: View {
             }
             footer
         }
-        .frame(width: 424, height: 692)
+        .frame(width: 424, height: panelHeight)
         .background(Color(NSColor.windowBackgroundColor))
     }
 
@@ -433,8 +435,24 @@ private struct SettingsPanel: View {
                         }
                     }
                 }
+                settingsGroup("额度提醒") {
+                    Toggle("额度提醒", isOn: $preferences.quotaAlerts)
+                        .accessibilityIdentifier("quota.alerts")
+                    Text("剩余额度每跨过 25%（75% / 50% / 25% / 0%）提醒一次；首次提醒时系统会询问通知权限。若未收到提醒，请在系统设置 → 通知中允许 PulseBar。")
+                        .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button("发送测试提醒") {
+                        guard allowsSystemChanges else { return }
+                        QuotaNotifier().preview()
+                    }
+                    .controlSize(.small)
+                    .disabled(!allowsSystemChanges)
+                    if !allowsSystemChanges {
+                        Text("Demo 中不可用")
+                            .font(.system(size: 10)).foregroundStyle(.secondary)
+                    }
+                }
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("PulseBar 1.2.0").font(.system(size: 11, weight: .medium))
+                    Text("PulseBar 1.2.1").font(.system(size: 11, weight: .medium))
                     Text("内存统计扣除可回收文件缓存；磁盘百分比为启动盘已用空间，读写速度统计内置磁盘。GPU 显示负载最高的设备，驱动不支持时显示 —。网络累计仅计算本次运行的有效采样区间。")
                         .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Link("开源参考与许可 · Stats（MIT）", destination: URL(string: "https://github.com/exelban/stats")!)

@@ -23,6 +23,7 @@ final class Preferences: ObservableObject {
     @Published var interval: Double { didSet { defaults.set(interval, forKey: "interval") } }
     @Published var metrics: [String] { didSet { defaults.set(metrics, forKey: "metrics") } }
     @Published var compact: Bool { didSet { defaults.set(compact, forKey: "compact") } }
+    @Published var quotaAlerts: Bool { didSet { defaults.set(quotaAlerts, forKey: "quotaAlerts") } }
     @Published var paused = false
     static let intervals = [0.5, 1.0, 2.0, 5.0]
 
@@ -32,6 +33,7 @@ final class Preferences: ObservableObject {
         interval = Self.intervals.contains(saved) ? saved : 1
         metrics = defaults.stringArray(forKey: "metrics") ?? ["cpu", "memory", "gpu", "disk", "network"]
         compact = defaults.bool(forKey: "compact")
+        quotaAlerts = defaults.object(forKey: "quotaAlerts") as? Bool ?? true
     }
 
     func shows(_ metric: BarMetric) -> Bool { metrics.contains(metric.rawValue) }

@@ -3,6 +3,7 @@ import SwiftUI
 import Combine
 import PulseCore
 import ServiceManagement
+import UserNotifications
 
 @main
 enum PulseBarMain {
@@ -21,6 +22,10 @@ enum PulseBarMain {
         }
         if arguments.contains("--quota-diagnose") {
             diagnoseQuota()
+            return
+        }
+        if arguments.contains("--quota-alerts-check") {
+            checkQuotaAlerts(arguments)
             return
         }
         if let index = arguments.firstIndex(of: "--status-preview"), arguments.indices.contains(index + 1) {
@@ -117,11 +122,73 @@ enum PulseBarMain {
             exit(2)
         }
     }
+
+    private struct AlertsCheck: Codable {
+        let fixture: String
+        let first: [QuotaAlertRules.Alert]
+        let second: [QuotaAlertRules.Alert]
+        let trackedGauges: Int
+        let notificationAuthorization: String
+    }
+
+    // Runs the reminder rules over a fixture twice: the first pass shows what would be posted, the
+    // second proves identical figures stay quiet. Nothing is posted and no saved steps are touched.
+    private static func checkQuotaAlerts(_ arguments: [String]) {
+        let name: String
+        if let index = arguments.firstIndex(of: "--fixture"), arguments.indices.contains(index + 1) {
+            name = arguments[index + 1]
+        } else {
+            name = "normal"
+        }
+        guard let fixture = QuotaFixture(rawValue: name) else {
+            let names = QuotaFixture.allCases.map(\.rawValue).joined(separator: " | ")
+            fputs("未知的 fixture「\(name)」。可选：\(names)\n", stderr)
+            exit(2)
+        }
+        let now = Date()
+        var state = QuotaAlertRules.State()
+        let sources = QuotaFixtures.make(fixture, now: now)
+        let first = QuotaAlertRules.evaluate(sources: sources, state: &state)
+        let second = QuotaAlertRules.evaluate(sources: sources, state: &state)
+        let report = AlertsCheck(fixture: fixture.rawValue, first: first, second: second,
+                                 trackedGauges: state.gauges.count,
+                                 notificationAuthorization: notificationAuthorization())
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) {
+            print(text)
+        } else {
+            fputs("无法编码提醒结果\n", stderr)
+            exit(2)
+        }
+    }
+
+    // Read-only: reports whether the bundle may post notifications without asking for permission.
+    private static func notificationAuthorization() -> String {
+        guard Bundle.main.bundleIdentifier != nil else { return "不可用（没有应用包）" }
+        let semaphore = DispatchSemaphore(value: 0)
+        var value = "未知"
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .notDetermined: value = "notDetermined"
+            case .denied: value = "denied"
+            case .authorized: value = "authorized"
+            case .provisional: value = "provisional"
+            case .ephemeral: value = "ephemeral"
+            @unknown default: value = "未知"
+            }
+            semaphore.signal()
+        }
+        _ = semaphore.wait(timeout: .now() + 3)
+        return value
+    }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let preferences = Preferences()
     private lazy var store = MonitorStore(preferences: preferences)
+    private lazy var alerts = QuotaAlertCenter(enabled: preferences.quotaAlerts)
     private lazy var quota: QuotaStore = {
         if let fixture = Self.fixtureArgument(in: CommandLine.arguments) { return QuotaStore(fixture: fixture) }
         return QuotaStore()
@@ -148,6 +215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         if args.contains("--show-quota") { store.page = .quota }
         else if args.contains("--show-apps") { store.page = .applications }
+        if args.contains("--show-settings") { store.showingSettings = true }
 
         let render: (() -> Void)?
         if let index = args.firstIndex(of: "--quota-preview"), args.indices.contains(index + 2) {
@@ -175,7 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             statusItem = item
         }
         let controller = NSViewController()
-        controller.view = NSHostingView(rootView: dashboard)
+        controller.view = NSHostingView(rootView: dashboard())
         popover.contentViewController = controller
         popover.contentSize = NSSize(width: 424, height: 692)
         popover.behavior = .transient
@@ -185,9 +253,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         store.$snapshot.sink { [weak self] _ in
             DispatchQueue.main.async { self?.updateStatus() }
         }.store(in: &subscriptions)
-        quota.$sources.sink { [weak self] _ in
-            DispatchQueue.main.async { self?.updateStatus() }
+        // Fixture and preview runs must not advance the steps the live app has already announced.
+        let alertsActive = !quota.usesFixtures && !Self.isPlaybackRun(args)
+        quota.$sources.sink { [weak self] sources in
+            DispatchQueue.main.async {
+                self?.updateStatus()
+                if alertsActive { self?.alerts.consume(sources) }
+            }
         }.store(in: &subscriptions)
+        preferences.$quotaAlerts.sink { [weak self] enabled in self?.alerts.setEnabled(enabled) }
+            .store(in: &subscriptions)
         preferences.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { self?.updateStatus() }
         }.store(in: &subscriptions)
@@ -201,7 +276,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             // The full panel needs a moment for real readings; a fixture page is complete at once.
             let delay = Self.doubleArgument("--preview-wait", in: args) ?? (args.contains("--quota-preview") ? 0.5 : 3)
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: render)
-        } else if args.contains("--show") || args.contains("--show-apps") || args.contains("--show-quota") {
+        } else if args.contains("--show") || args.contains("--show-apps") || args.contains("--show-quota")
+                    || args.contains("--show-settings") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.showPopover() }
         }
     }
@@ -236,8 +312,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         return args[index + 1]
     }
 
-    private var dashboard: DashboardView {
-        DashboardView(store: store, preferences: preferences, quota: quota, openActivityMonitor: { [weak self] in
+    private static func isPlaybackRun(_ args: [String]) -> Bool {
+        ["--preview", "--quota-preview", "--quota-demo", "--quota-demo-preview", "--status-preview"]
+            .contains { args.contains($0) }
+    }
+
+    private func dashboard(height: CGFloat = 692) -> DashboardView {
+        DashboardView(store: store, preferences: preferences, quota: quota, panelHeight: height, openActivityMonitor: { [weak self] in
             self?.popover.performClose(nil)
             NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))
         }, quit: { NSApp.terminate(nil) })
@@ -308,6 +389,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     // Captures the actual SwiftUI view, populated with local hardware readings.
     private func renderPreview(path: String) {
-        PanelSnapshot.write(dashboard, dark: CommandLine.arguments.contains("--dark"), to: path)
+        let height = Self.doubleArgument("--preview-height", in: CommandLine.arguments).map { CGFloat($0) } ?? 692
+        PanelSnapshot.write(dashboard(height: height), size: NSSize(width: 424, height: height),
+                            dark: CommandLine.arguments.contains("--dark"), to: path)
     }
 }
