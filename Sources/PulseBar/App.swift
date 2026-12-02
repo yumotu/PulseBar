@@ -78,7 +78,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateStatus()
 
         let args = CommandLine.arguments
-        if let index = args.firstIndex(of: "--preview"), args.indices.contains(index + 1) {
+        if let index = args.firstIndex(of: "--quota-preview"), args.indices.contains(index + 2) {
+            let fixture = QuotaFixture(rawValue: args[index + 1]) ?? .normal
+            let dark = args.contains("--dark")
+            let path = args[index + 2]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { QuotaPreview.render(fixture: fixture, dark: dark, path: path) }
+        } else if let index = args.firstIndex(of: "--preview"), args.indices.contains(index + 1) {
             let path = args[index + 1]
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.renderPreview(path: path) }
         } else if args.contains("--show") || args.contains("--show-apps") {
