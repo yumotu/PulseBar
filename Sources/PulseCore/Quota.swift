@@ -35,6 +35,15 @@ public struct QuotaGauge: Sendable, Codable, Identifiable, Equatable {
     }
 
     public var level: QuotaLevel { QuotaFormat.level(remaining: remaining, limitReached: limitReached) }
+    /// The words that go with a warning or critical meter; nil when there is nothing to flag.
+    public var statusLabel: String? {
+        if limitReached { return "已达上限" }
+        switch level {
+        case .critical: return "即将耗尽"
+        case .warning: return "余量偏低"
+        case .healthy, .unknown: return nil
+        }
+    }
 }
 
 /// Models that draw on the same allowance.
@@ -224,5 +233,14 @@ public enum QuotaFormat {
     public static func models(_ models: [String], limit: Int = 3) -> String {
         guard models.count > limit else { return models.joined(separator: " · ") }
         return models.prefix(limit).joined(separator: " · ") + " 等 \(models.count) 个模型"
+    }
+
+    private static let currencySymbols = ["CNY": "¥", "USD": "$", "EUR": "€", "GBP": "£"]
+
+    public static func balance(_ gauge: QuotaGauge) -> String {
+        guard let amount = gauge.amount, !amount.isEmpty else { return "—" }
+        let code = gauge.currency?.uppercased() ?? ""
+        if let symbol = currencySymbols[code] { return symbol + amount }
+        return [gauge.currency, amount].compactMap { $0 }.joined(separator: " ")
     }
 }

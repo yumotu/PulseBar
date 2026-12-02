@@ -71,6 +71,29 @@ struct QuotaTests {
         #expect(QuotaFormat.count(1_234_567) == "1,234,567")
     }
 
+    @Test func statusWordsSeparateRunningLowFromActuallyCapped() {
+        #expect(window(0.76).statusLabel == nil)
+        #expect(window(nil).statusLabel == nil)
+        #expect(window(0.12).statusLabel == "余量偏低")
+        #expect(window(0.04).statusLabel == "即将耗尽")
+        #expect(window(0, limitReached: true).statusLabel == "已达上限")
+        #expect(window(0.05, limitReached: true).statusLabel == "已达上限")
+    }
+
+    @Test func balancePutsAKnownCurrencySymbolInFrontAndOtherwiseNamesTheCode() {
+        func balance(_ amount: String?, _ currency: String?) -> String {
+            QuotaFormat.balance(QuotaGauge(id: "b", label: "余额", kind: .balance, amount: amount, currency: currency))
+        }
+        #expect(balance("217.05", "CNY") == "¥217.05")
+        #expect(balance("3.5", "usd") == "$3.5")
+        #expect(balance("12", "EUR") == "€12")
+        #expect(balance("12", "GBP") == "£12")
+        #expect(balance("1000", "JPY") == "JPY 1000")
+        #expect(balance("1000", nil) == "1000")
+        #expect(balance(nil, "CNY") == "—")
+        #expect(balance("", "CNY") == "—")
+    }
+
     @Test func modelListsFoldLongGroups() {
         #expect(QuotaFormat.models([]) == "")
         #expect(QuotaFormat.models(["A", "B"]) == "A · B")

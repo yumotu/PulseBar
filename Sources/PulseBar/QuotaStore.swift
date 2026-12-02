@@ -7,7 +7,7 @@ final class QuotaStore: ObservableObject {
     @Published private(set) var sources: [QuotaSource]
     @Published private(set) var refreshing = false
     let refreshNote: String
-    private let fixture: QuotaFixture?
+    private var fixture: QuotaFixture?
 
     init(fixture: QuotaFixture? = nil, now: Date = Date()) {
         self.fixture = fixture
@@ -23,5 +23,10 @@ final class QuotaStore: ObservableObject {
             self.sources = QuotaFixtures.make(fixture, now: Date())
             self.refreshing = false
         }
+    }
+
+    func load(_ fixture: QuotaFixture, now: Date = Date()) {
+        self.fixture = fixture
+        sources = QuotaFixtures.make(fixture, now: now)
     }
 }

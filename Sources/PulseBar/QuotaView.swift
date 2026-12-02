@@ -1,6 +1,728 @@
 import SwiftUI
+import PulseCore
 
 struct QuotaView: View {
     @ObservedObject var quota: QuotaStore
-    var body: some View { EmptyView() }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let now = context.date
+            VStack(spacing: 0) {
+                statusBar
+                    .padding(.horizontal, 18)
+                    .padding(.top, 8)
+                    .padding(.bottom, 8)
+
+                if quota.sources.isEmpty {
+                    emptyState
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 14)
+                } else {
+                    ScrollView {
+                        VStack(spacing: 10) {
+                            ForEach(orderedSources) { source in
+                                sourceView(source, now: now)
+                            }
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.top, 2)
+                        .padding(.bottom, 14)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    // MARK: - Ordering & Summaries
+
+    private var orderedSources: [QuotaSource] {
+        var configured: [QuotaSource] = []
+        var unconfigured: [QuotaSource] = []
+        for source in quota.sources {
+            if case .unconfigured = source.state {
+                unconfigured.append(source)
+            } else {
+                configured.append(source)
+            }
+        }
+        return configured + unconfigured
+    }
+
+    private var freshestUpdate: Date? {
+        quota.sources.compactMap(\.updatedAt).max()
+    }
+
+    private struct StatusSummary {
+        let icon: String
+        let tint: Color
+        let text: String
+    }
+
+    private var problemSummary: StatusSummary? {
+        var failed = 0
+        var unauthorized = 0
+        var offline = 0
+        for source in quota.sources {
+            switch source.state {
+            case .failed: failed += 1
+            case .unauthorized: unauthorized += 1
+            case .offline: offline += 1
+            default: break
+            }
+        }
+        var parts: [String] = []
+        if failed > 0 { parts.append("\(failed) 个来源读取失败") }
+        if unauthorized > 0 { parts.append("\(unauthorized) 个来源登录已过期") }
+        if offline > 0 { parts.append("\(offline) 个来源离线") }
+        guard !parts.isEmpty else { return nil }
+        let isOnlyOffline = failed == 0 && unauthorized == 0
+        let icon = isOnlyOffline ? "wifi.slash" : (failed > 0 ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill")
+        let tint: Color = failed > 0 ? .red : .orange
+        return StatusSummary(icon: icon, tint: tint, text: parts.joined(separator: " · "))
+    }
+
+    // MARK: - Top Status Line
+
+    private var statusBar: some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Text(quota.refreshNote)
+                    if let updated = freshestUpdate {
+                        Text("·")
+                        Text("更新于 \(QuotaFormat.clock(updated))")
+                            .monospacedDigit()
+                    }
+                }
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+                if let summary = problemSummary {
+                    HStack(spacing: 4) {
+                        Image(systemName: summary.icon)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(summary.tint)
+                        Text(summary.text)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+            }
+            Spacer(minLength: 4)
+            Button(action: quota.refresh) {
+                SpinningRefreshIcon(spinning: quota.refreshing)
+                    .frame(width: 24, height: 24)
+                    .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.primary.opacity(0.06)))
+            }
+            .buttonStyle(.plain)
+            .disabled(quota.refreshing)
+            .help(quota.refreshing ? "正在刷新…" : "立即刷新")
+            .accessibilityLabel("刷新模型额度")
+            .accessibilityIdentifier("quota.refresh")
+        }
+    }
+
+    // MARK: - Empty State
+
+    private var emptyState: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "gauge.medium")
+                .font(.system(size: 26, weight: .regular))
+                .foregroundStyle(.secondary)
+            Text("未检测到可读取额度的来源")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.primary)
+            Text(verbatim: "可读取：Codex 登录（~/.codex/auth.json）· Antigravity 命令行（agy）· cc-switch 配置（~/.cc-switch/cc-switch.db）")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Source Rendering
+
+    @ViewBuilder
+    private func sourceView(_ source: QuotaSource, now: Date) -> some View {
+        if case .unconfigured(let hint) = source.state {
+            unconfiguredRow(source, hint: hint)
+                .accessibilityIdentifier("quota.source.\(source.id)")
+        } else {
+            sourceCard(source, now: now)
+                .accessibilityIdentifier("quota.source.\(source.id)")
+        }
+    }
+
+    private func unconfiguredRow(_ source: QuotaSource, hint: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .center, spacing: 6) {
+                Text(source.name)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if let badge = source.badge {
+                    badgePill(badge)
+                }
+                Spacer(minLength: 4)
+                Text("未检测到")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+            Text(hint)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.primary.opacity(0.02), in: RoundedRectangle(cornerRadius: 11))
+        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(.primary.opacity(0.045)))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func sourceCard(_ source: QuotaSource, now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sourceHeader(source, now: now)
+            sourceBody(source, now: now)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.primary.opacity(0.032), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.065)))
+    }
+
+    private func sourceHeader(_ source: QuotaSource, now: Date) -> some View {
+        HStack(alignment: .center, spacing: 6) {
+            Text(source.name)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            if let badge = source.badge {
+                badgePill(badge)
+            }
+            Spacer(minLength: 4)
+            headerStatus(source, now: now)
+        }
+    }
+
+    private func badgePill(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 9, weight: .medium))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(.primary.opacity(0.06), in: Capsule())
+    }
+
+    @ViewBuilder
+    private func headerStatus(_ source: QuotaSource, now: Date) -> some View {
+        switch source.state {
+        case .loading, .refreshing:
+            Text("刷新中…")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+        case .unconfigured:
+            EmptyView()
+        case .unauthorized:
+            HStack(spacing: 3) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.orange)
+                Text("登录已过期")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+        case .offline:
+            HStack(spacing: 3) {
+                Image(systemName: "wifi.slash")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.orange)
+                Text("离线")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+        case .failed:
+            HStack(spacing: 3) {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.red)
+                Text("读取失败")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+        case .idle:
+            Text("尚未读取")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+        case .ready:
+            if source.isStale(now: now) {
+                HStack(spacing: 3) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.orange)
+                    Text("数据可能已过期")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+                .help(source.updatedAt.map { "上次更新于 \(QuotaFormat.clock($0))" } ?? "数据可能已过期")
+            } else if let updatedAt = source.updatedAt {
+                Text(QuotaFormat.clock(updatedAt))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+        }
+    }
+
+    // MARK: - Source Body Dispatch
+
+    private func hasCachedFigures(_ source: QuotaSource) -> Bool {
+        source.updatedAt != nil && (source.kind == .usage ? !source.usage.isEmpty : !source.groups.isEmpty)
+    }
+
+    @ViewBuilder
+    private func sourceBody(_ source: QuotaSource, now: Date) -> some View {
+        switch source.state {
+        case .loading:
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.75)
+                    .frame(width: 12, height: 12)
+                Text("正在读取…")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 2)
+        case .idle:
+            Text("尚未读取")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .padding(.vertical, 2)
+        case .unauthorized(let hint):
+            problemRow(icon: "person.crop.circle.badge.exclamationmark", tint: .orange, message: hint)
+        case .failed(let message):
+            if hasCachedFigures(source), let updatedAt = source.updatedAt {
+                staleStatusBanner(icon: "exclamationmark.circle.fill", tint: .red, title: "读取失败", detail: message, updatedAt: updatedAt)
+                dataBody(source, now: now)
+                    .opacity(0.55)
+            } else {
+                problemRow(icon: "exclamationmark.circle.fill", tint: .red, message: message)
+            }
+        case .offline:
+            if hasCachedFigures(source), let updatedAt = source.updatedAt {
+                staleStatusBanner(icon: "wifi.slash", tint: .orange, title: "网络不可用", detail: nil, updatedAt: updatedAt)
+                dataBody(source, now: now)
+                    .opacity(0.55)
+            } else {
+                problemRow(icon: "wifi.slash", tint: .orange, message: "网络不可用")
+            }
+        case .ready, .refreshing:
+            dataBody(source, now: now)
+        case .unconfigured:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func dataBody(_ source: QuotaSource, now: Date) -> some View {
+        switch source.kind {
+        case .subscription:
+            subscriptionBody(source, now: now)
+        case .balance:
+            balanceBody(source)
+        case .usage:
+            usageBody(source)
+        }
+
+        if !source.notices.isEmpty {
+            VStack(spacing: 5) {
+                ForEach(source.notices) { notice in
+                    noticeRow(notice)
+                }
+            }
+        }
+
+        if !source.footnotes.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(source.footnotes.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    // MARK: - Subscription
+
+    private func subscriptionBody(_ source: QuotaSource, now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(source.groups.enumerated()), id: \.element.id) { index, group in
+                if index > 0 {
+                    Rectangle()
+                        .fill(.primary.opacity(0.06))
+                        .frame(height: 0.5)
+                        .padding(.vertical, 1)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    if !group.models.isEmpty {
+                        Text(QuotaFormat.models(group.models))
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .help(group.models.joined(separator: " · "))
+                    }
+                    ForEach(group.gauges) { gauge in
+                        meterRow(gauge, sourceName: source.name, now: now)
+                    }
+                }
+            }
+        }
+    }
+
+    private func meterRow(_ gauge: QuotaGauge, sourceName: String, now: Date) -> some View {
+        let level = gauge.level
+        let statusLabel = gauge.statusLabel
+        let resetText = QuotaFormat.reset(gauge.resetsAt, now: now)
+        let remainingText = QuotaFormat.remaining(gauge.remaining, limitReached: gauge.limitReached)
+
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(gauge.label)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .frame(width: 38, alignment: .leading)
+                    .lineLimit(1)
+
+                QuotaMeterBar(remaining: gauge.remaining, limitReached: gauge.limitReached, level: level)
+
+                Text(remainingText)
+                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.primary)
+                    .monospacedDigit()
+                    .frame(width: 36, alignment: .trailing)
+                    .lineLimit(1)
+            }
+
+            if statusLabel != nil || resetText != nil {
+                HStack(spacing: 6) {
+                    if let statusLabel {
+                        let isWarning = level == .warning
+                        HStack(spacing: 3) {
+                            Image(systemName: isWarning ? "exclamationmark.triangle.fill" : "exclamationmark.circle.fill")
+                                .font(.system(size: 9))
+                                .foregroundStyle(isWarning ? Color.orange : Color.red)
+                            Text(statusLabel)
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(isWarning ? .secondary : .primary)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    if let resetText {
+                        Text(resetText)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.leading, 46)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(meterAccessibilityLabel(sourceName: sourceName, gauge: gauge, now: now))
+        .accessibilityIdentifier("quota.gauge.\(gauge.id)")
+    }
+
+    private func meterAccessibilityLabel(sourceName: String, gauge: QuotaGauge, now: Date) -> String {
+        let remaining = QuotaFormat.remaining(gauge.remaining, limitReached: gauge.limitReached)
+        var parts = ["\(sourceName) \(gauge.label) 剩余 \(remaining)"]
+        if let statusLabel = gauge.statusLabel {
+            parts.append(statusLabel)
+        }
+        if let reset = QuotaFormat.reset(gauge.resetsAt, now: now) {
+            parts.append(reset)
+        }
+        return parts.joined(separator: "，")
+    }
+
+    // MARK: - Balance
+
+    private func balanceBody(_ source: QuotaSource) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(source.groups) { group in
+                let label = group.models.isEmpty ? (group.gauges.first?.label ?? "") : QuotaFormat.models(group.models)
+                ForEach(group.gauges) { gauge in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(label)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .help(group.models.joined(separator: " · "))
+                        Spacer(minLength: 4)
+                        Text(QuotaFormat.balance(gauge))
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.primary)
+                            .monospacedDigit()
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("quota.gauge.\(gauge.id)")
+                }
+            }
+        }
+    }
+
+    // MARK: - Usage
+
+    private func usageBody(_ source: QuotaSource) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if source.usage.isEmpty {
+                Text("近 24 小时没有请求")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 2)
+            } else {
+                ForEach(Array(source.usage.enumerated()), id: \.element.id) { index, item in
+                    if index > 0 {
+                        Rectangle()
+                            .fill(.primary.opacity(0.05))
+                            .frame(height: 0.5)
+                    }
+                    usageRow(item)
+                }
+            }
+            Text("提供方不提供额度接口，这里只有已用量")
+                .font(.system(size: 9.5))
+                .foregroundStyle(.tertiary)
+                .padding(.top, 1)
+        }
+    }
+
+    private func usageRow(_ item: QuotaUsage) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(item.model)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text("\(QuotaFormat.count(item.requests)) 次")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.primary)
+                        .monospacedDigit()
+                    Text(item.period)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                }
+                .fixedSize()
+            }
+            HStack(alignment: .center, spacing: 6) {
+                Text("输入 \(QuotaFormat.tokens(item.inputTokens)) · 输出 \(QuotaFormat.tokens(item.outputTokens))")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if item.failures > 0 {
+                    HStack(spacing: 3) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.orange)
+                        Text("失败 \(QuotaFormat.count(item.failures))")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    .fixedSize()
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: - Notices & Problem Rows
+
+    private func noticeRow(_ notice: QuotaNotice) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: noticeIcon(notice.level))
+                .font(.system(size: 10))
+                .foregroundStyle(noticeTint(notice.level))
+                .padding(.top, 1.5)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text(notice.model)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text("·")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                    Text(notice.status)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                }
+                if let detail = notice.detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.055)))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func noticeIcon(_ level: QuotaLevel) -> String {
+        switch level {
+        case .critical: return "exclamationmark.circle.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .healthy: return "checkmark.circle.fill"
+        case .unknown: return "info.circle.fill"
+        }
+    }
+
+    private func noticeTint(_ level: QuotaLevel) -> Color {
+        switch level {
+        case .critical: return .red
+        case .warning: return .orange
+        case .healthy: return Palette.gpu
+        case .unknown: return .secondary
+        }
+    }
+
+    private func problemRow(icon: String, tint: Color, message: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 11))
+                .foregroundStyle(tint)
+                .padding(.top, 1)
+            Text(message)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func staleStatusBanner(icon: String, tint: Color, title: String, detail: String?, updatedAt: Date) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .center, spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 10))
+                    .foregroundStyle(tint)
+                Text(title)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 4)
+                Text("显示 \(QuotaFormat.clock(updatedAt)) 的数据")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            if let detail, !detail.isEmpty {
+                Text(detail)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 15)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.primary.opacity(0.06)))
+        .accessibilityElement(children: .combine)
+    }
+
+}
+
+// MARK: - Supporting Views
+
+private struct QuotaMeterBar: View {
+    let remaining: Double?
+    let limitReached: Bool
+    let level: QuotaLevel
+
+    private var tint: Color {
+        switch level {
+        case .healthy: return Palette.cpu
+        case .warning: return .orange
+        case .critical: return .red
+        case .unknown: return .secondary
+        }
+    }
+
+    private var fillFraction: Double {
+        guard !limitReached, let remaining, remaining.isFinite, remaining > 0 else { return 0 }
+        return min(1, remaining)
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let height = proxy.size.height
+            let width = proxy.size.width
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(tint.opacity(level == .unknown ? 0.14 : 0.17))
+                Capsule()
+                    .strokeBorder(tint.opacity(level == .critical ? 0.36 : 0.24), lineWidth: 0.65)
+                if fillFraction > 0 {
+                    Capsule()
+                        .fill(tint.opacity(0.9))
+                        .frame(width: min(width, max(height, width * fillFraction)))
+                }
+            }
+        }
+        .frame(height: 6)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct SpinningRefreshIcon: View {
+    let spinning: Bool
+    @State private var angle: Double = 0
+
+    var body: some View {
+        Image(systemName: "arrow.clockwise")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.secondary)
+            .rotationEffect(.degrees(angle))
+            .onAppear { updateSpin(spinning) }
+            .onChange(of: spinning) { updateSpin($0) }
+    }
+
+    private func updateSpin(_ active: Bool) {
+        if active {
+            withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
+                angle = 360
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) {
+                angle = 0
+            }
+        }
+    }
 }

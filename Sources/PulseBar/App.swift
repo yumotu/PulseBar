@@ -49,7 +49,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private let popover = NSPopover()
     private var subscriptions = Set<AnyCancellable>()
-    private var previewWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if CommandLine.arguments.contains("--show-apps") { store.showingApplications = true }
@@ -151,20 +150,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // Captures the actual SwiftUI view, populated with local hardware readings.
     private func renderPreview(path: String) {
-        let hosting = NSHostingView(rootView: dashboard)
-        hosting.frame = NSRect(x: 0, y: 0, width: 424, height: 692)
-        let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.contentView = hosting
-        previewWindow = window
-        window.displayIfNeeded()
-        hosting.layoutSubtreeIfNeeded()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            guard let bitmap = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else { exit(2) }
-            hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
-            guard let png = bitmap.representation(using: .png, properties: [:]) else { exit(2) }
-            do { try png.write(to: URL(fileURLWithPath: path)); print("Preview: \(path)") }
-            catch { fputs("Preview failed: \(error)\n", stderr); exit(2) }
-            NSApp.terminate(nil)
-        }
+        PanelSnapshot.write(dashboard, dark: CommandLine.arguments.contains("--dark"), to: path)
     }
 }

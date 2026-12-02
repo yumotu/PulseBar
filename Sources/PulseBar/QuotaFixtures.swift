@@ -3,12 +3,13 @@ import PulseCore
 
 /// Canned snapshots for reviewing the quota page without touching any account.
 enum QuotaFixture: String, CaseIterable, Identifiable {
-    case normal, loading, empty, unauthorized, offline, failed, edge, partial
+    case normal, loading, idle, empty, unauthorized, offline, failed, edge, partial
     var id: String { rawValue }
     var title: String {
         switch self {
         case .normal: return "正常"
         case .loading: return "首次加载"
+        case .idle: return "尚未读取"
         case .empty: return "空"
         case .unauthorized: return "登录过期"
         case .offline: return "离线"
@@ -26,30 +27,44 @@ enum QuotaFixtures {
         case .normal:
             return [antigravity(updatedAt: ago(0.7)), codex(updatedAt: ago(0.7)), deepseek(updatedAt: ago(0.7)), gateway()]
         case .loading:
-            return [antigravity(state: .loading), codex(state: .loading), deepseek(state: .loading), gateway(state: .loading)]
+            return [bare(antigravity(), state: .loading), bare(codex(), state: .loading),
+                    bare(deepseek(), state: .loading), bare(gateway(), state: .loading)]
+        case .idle:
+            return [bare(antigravity(), state: .idle), bare(codex(), state: .idle),
+                    bare(deepseek(), state: .idle), bare(gateway(), state: .idle)]
         case .empty:
             return []
         case .unauthorized:
             let expired: QuotaSourceState = .unauthorized("登录已过期，请在 Codex 中重新登录")
-            return [antigravity(updatedAt: ago(0.7)), codex(state: expired), deepseek(updatedAt: ago(0.7)), gateway()]
+            return [antigravity(updatedAt: ago(0.7)), bare(codex(), state: expired),
+                    deepseek(updatedAt: ago(0.7)), gateway()]
         case .offline:
             return [antigravity(state: .offline, updatedAt: ago(9)), codex(state: .offline, updatedAt: ago(9)),
                     deepseek(state: .offline, updatedAt: ago(9)), gateway()]
         case .failed:
             let missing: QuotaSourceState = .failed("agy 命令退出码 1，未返回额度")
             let unreadable: QuotaSourceState = .failed("接口返回了无法识别的数据")
-            return [antigravity(state: missing), codex(state: unreadable, updatedAt: ago(12)),
+            return [bare(antigravity(), state: missing), codex(state: unreadable, updatedAt: ago(12)),
                     deepseek(updatedAt: ago(0.7)), gateway()]
         case .edge:
-            return [antigravity(gemini5h: 0.12, updatedAt: ago(48)),
+            return [antigravity(gemini5h: 0.12, updatedAt: ago(100)),
                     codex(fiveHour: 0.9, weekly: 0.04, resetCredits: 1, astra: "3 分钟内恢复", updatedAt: ago(3)),
-                    deepseek(personal: "0.00", insufficient: true, updatedAt: ago(0.7)),
+                    deepseek(state: .refreshing, personal: "0.00", insufficient: true, updatedAt: ago(0.7)),
                     gateway(requests: [])]
         case .partial:
             let noCLI: QuotaSourceState = .unconfigured("未找到 agy 命令行")
             let noConfig: QuotaSourceState = .unconfigured("未找到 cc-switch 配置")
-            return [codex(updatedAt: ago(0.7)), antigravity(state: noCLI), deepseek(state: noConfig), gateway(state: noConfig)]
+            return [codex(updatedAt: ago(0.7)), bare(antigravity(), state: noCLI),
+                    bare(deepseek(), state: noConfig), bare(gateway(), state: noConfig)]
         }
+    }
+
+    /// A source as it looks before anything was read, or after a failure that never produced figures.
+    private static func bare(_ source: QuotaSource, state: QuotaSourceState) -> QuotaSource {
+        var bare = source
+        bare.state = state
+        bare.groups = []; bare.notices = []; bare.footnotes = []; bare.usage = []; bare.updatedAt = nil
+        return bare
     }
 
     private static func antigravity(state: QuotaSourceState = .ready, gemini5h: Double = 0.5726, geminiWeekly: Double = 0.7607,
