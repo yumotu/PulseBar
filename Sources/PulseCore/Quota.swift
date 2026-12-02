@@ -145,19 +145,18 @@ public enum QuotaSummary {
     /// The subscription window closest to running out, across every source that currently shows figures.
     public static func tightest(in sources: [QuotaSource]) -> Tightest? {
         var best: Tightest?
+        var bestRemaining = 0.0
         for source in sources where source.kind == .subscription && source.state.keepsData {
             for group in source.groups {
                 for gauge in group.gauges where gauge.kind == .window {
                     guard let remaining = gauge.remaining, remaining.isFinite else { continue }
                     let candidate = Tightest(source: source.id, gauge: gauge)
-                    guard let current = best else { best = candidate; continue }
-                    if remaining == current.gauge.remaining {
-                        if gauge.limitReached != current.gauge.limitReached {
-                            if gauge.limitReached { best = candidate }
-                        } else if let left = gauge.resetsAt, let right = current.gauge.resetsAt, left < right {
-                            best = candidate
-                        }
-                    } else if remaining < (current.gauge.remaining ?? 1) {
+                    guard let current = best else { best = candidate; bestRemaining = remaining; continue }
+                    if remaining != bestRemaining {
+                        if remaining < bestRemaining { best = candidate; bestRemaining = remaining }
+                    } else if gauge.limitReached != current.gauge.limitReached {
+                        if gauge.limitReached { best = candidate }
+                    } else if let left = gauge.resetsAt, let right = current.gauge.resetsAt, left < right {
                         best = candidate
                     }
                 }
@@ -178,10 +177,10 @@ public enum QuotaFormat {
     }
 
     public static func level(remaining: Double?, limitReached: Bool) -> QuotaLevel {
-        guard limitReached || remaining != nil else { return .unknown }
-        let value = remaining ?? 0
-        if limitReached || value < 0.08 { return .critical }
-        if value < 0.25 { return .warning }
+        if limitReached { return .critical }
+        guard let remaining, remaining.isFinite else { return .unknown }
+        if remaining < 0.08 { return .critical }
+        if remaining < 0.25 { return .warning }
         return .healthy
     }
 

@@ -33,6 +33,12 @@ struct QuotaTests {
         #expect(QuotaFormat.level(remaining: 0.6, limitReached: true) == .critical)
         #expect(QuotaFormat.level(remaining: nil, limitReached: false) == .unknown)
         #expect(QuotaFormat.level(remaining: nil, limitReached: true) == .critical)
+        #expect(QuotaFormat.level(remaining: .nan, limitReached: false) == .unknown)
+        #expect(QuotaFormat.level(remaining: .infinity, limitReached: false) == .unknown)
+        #expect(QuotaFormat.level(remaining: -.infinity, limitReached: false) == .unknown)
+        #expect(QuotaFormat.level(remaining: .infinity, limitReached: true) == .critical)
+        #expect(window(.infinity).statusLabel == nil)
+        #expect(window(.infinity).level == .unknown)
     }
 
     @Test func resetCountsDownWithinADayThenNamesTheMoment() throws {

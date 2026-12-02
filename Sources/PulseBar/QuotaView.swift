@@ -151,12 +151,89 @@ struct QuotaView: View {
 
     @ViewBuilder
     private func sourceView(_ source: QuotaSource, now: Date) -> some View {
-        if case .unconfigured(let hint) = source.state {
+        switch source.state {
+        case .unconfigured(let hint):
             unconfiguredRow(source, hint: hint)
                 .accessibilityIdentifier("quota.source.\(source.id)")
-        } else {
-            sourceCard(source, now: now)
-                .accessibilityIdentifier("quota.source.\(source.id)")
+        case .loading:
+            sourceCard(source) {
+                Text("刷新中…")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            } body: {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.75)
+                        .frame(width: 12, height: 12)
+                    Text("正在读取…")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+            }
+            .accessibilityIdentifier("quota.source.\(source.id)")
+        case .idle:
+            sourceCard(source) {
+                Text("尚未读取")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            } body: {
+                Text("等待首次刷新")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 2)
+            }
+            .accessibilityIdentifier("quota.source.\(source.id)")
+        case .unauthorized(let hint):
+            sourceCard(source) {
+                statusHeaderTag(icon: "exclamationmark.triangle.fill", tint: .orange, text: "登录已过期")
+            } body: {
+                problemRow(icon: "person.crop.circle.badge.exclamationmark", tint: .orange, message: hint)
+            }
+            .accessibilityIdentifier("quota.source.\(source.id)")
+        case .offline:
+            sourceCard(source) {
+                statusHeaderTag(icon: "wifi.slash", tint: .orange, text: "离线")
+            } body: {
+                if hasCachedFigures(source), let updatedAt = source.updatedAt {
+                    staleStatusBanner(icon: "wifi.slash", tint: .orange, title: "网络不可用", detail: nil, updatedAt: updatedAt)
+                    dataBody(source, now: now)
+                        .opacity(0.55)
+                } else {
+                    problemRow(icon: "wifi.slash", tint: .orange, message: "网络不可用")
+                }
+            }
+            .accessibilityIdentifier("quota.source.\(source.id)")
+        case .failed(let message):
+            sourceCard(source) {
+                statusHeaderTag(icon: "exclamationmark.circle.fill", tint: .red, text: "读取失败")
+            } body: {
+                if hasCachedFigures(source), let updatedAt = source.updatedAt {
+                    staleStatusBanner(icon: "exclamationmark.circle.fill", tint: .red, title: "读取失败", detail: message, updatedAt: updatedAt)
+                    dataBody(source, now: now)
+                        .opacity(0.55)
+                } else {
+                    problemRow(icon: "exclamationmark.circle.fill", tint: .red, message: message)
+                }
+            }
+            .accessibilityIdentifier("quota.source.\(source.id)")
+        case .refreshing:
+            sourceCard(source) {
+                Text("刷新中…")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            } body: {
+                dataBody(source, now: now)
+            }
+            .accessibilityIdentifier("quota.source.\(source.id)")
+        case .ready:
+            sourceCard(source) {
+                readyHeaderStatus(source, now: now)
+            } body: {
+                dataBody(source, now: now)
+            }
+            .accessibilityIdentifier("quota.source.\(source.id)")
         }
     }
 
@@ -189,30 +266,30 @@ struct QuotaView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func sourceCard(_ source: QuotaSource, now: Date) -> some View {
+    private func sourceCard<Status: View, Body: View>(
+        _ source: QuotaSource,
+        @ViewBuilder status: () -> Status,
+        @ViewBuilder body: () -> Body
+    ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            sourceHeader(source, now: now)
-            sourceBody(source, now: now)
+            HStack(alignment: .center, spacing: 6) {
+                Text(source.name)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if let badge = source.badge {
+                    badgePill(badge)
+                }
+                Spacer(minLength: 4)
+                status()
+            }
+            body()
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.primary.opacity(0.032), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.065)))
-    }
-
-    private func sourceHeader(_ source: QuotaSource, now: Date) -> some View {
-        HStack(alignment: .center, spacing: 6) {
-            Text(source.name)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            if let badge = source.badge {
-                badgePill(badge)
-            }
-            Spacer(minLength: 4)
-            headerStatus(source, now: now)
-        }
     }
 
     private func badgePill(_ text: String) -> some View {
@@ -226,63 +303,27 @@ struct QuotaView: View {
             .background(.primary.opacity(0.06), in: Capsule())
     }
 
+    private func statusHeaderTag(icon: String, tint: Color, text: String) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: icon)
+                .font(.system(size: 9))
+                .foregroundStyle(tint)
+            Text(text)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+        }
+    }
+
     @ViewBuilder
-    private func headerStatus(_ source: QuotaSource, now: Date) -> some View {
-        switch source.state {
-        case .loading, .refreshing:
-            Text("刷新中…")
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-        case .unconfigured:
-            EmptyView()
-        case .unauthorized:
-            HStack(spacing: 3) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.orange)
-                Text("登录已过期")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-            }
-        case .offline:
-            HStack(spacing: 3) {
-                Image(systemName: "wifi.slash")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.orange)
-                Text("离线")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-            }
-        case .failed:
-            HStack(spacing: 3) {
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.red)
-                Text("读取失败")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-            }
-        case .idle:
-            Text("尚未读取")
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-        case .ready:
-            if source.isStale(now: now) {
-                HStack(spacing: 3) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 9))
-                        .foregroundStyle(.orange)
-                    Text("数据可能已过期")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                }
+    private func readyHeaderStatus(_ source: QuotaSource, now: Date) -> some View {
+        if source.isStale(now: now) {
+            statusHeaderTag(icon: "exclamationmark.triangle.fill", tint: .orange, text: "数据可能已过期")
                 .help(source.updatedAt.map { "上次更新于 \(QuotaFormat.clock($0))" } ?? "数据可能已过期")
-            } else if let updatedAt = source.updatedAt {
-                Text(QuotaFormat.clock(updatedAt))
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
+        } else if let updatedAt = source.updatedAt {
+            Text(QuotaFormat.clock(updatedAt))
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
         }
     }
 
@@ -293,58 +334,21 @@ struct QuotaView: View {
     }
 
     @ViewBuilder
-    private func sourceBody(_ source: QuotaSource, now: Date) -> some View {
-        switch source.state {
-        case .loading:
-            HStack(spacing: 6) {
-                ProgressView()
-                    .controlSize(.mini)
-                    .scaleEffect(0.75)
-                    .frame(width: 12, height: 12)
-                Text("正在读取…")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.vertical, 2)
-        case .idle:
-            Text("等待首次刷新")
+    private func dataBody(_ source: QuotaSource, now: Date) -> some View {
+        if source.kind != .usage && source.groups.allSatisfy(\.gauges.isEmpty) {
+            Text("没有可显示的额度数据")
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
                 .padding(.vertical, 2)
-        case .unauthorized(let hint):
-            problemRow(icon: "person.crop.circle.badge.exclamationmark", tint: .orange, message: hint)
-        case .failed(let message):
-            if hasCachedFigures(source), let updatedAt = source.updatedAt {
-                staleStatusBanner(icon: "exclamationmark.circle.fill", tint: .red, title: "读取失败", detail: message, updatedAt: updatedAt)
-                dataBody(source, now: now)
-                    .opacity(0.55)
-            } else {
-                problemRow(icon: "exclamationmark.circle.fill", tint: .red, message: message)
+        } else {
+            switch source.kind {
+            case .subscription:
+                subscriptionBody(source, now: now)
+            case .balance:
+                balanceBody(source)
+            case .usage:
+                usageBody(source)
             }
-        case .offline:
-            if hasCachedFigures(source), let updatedAt = source.updatedAt {
-                staleStatusBanner(icon: "wifi.slash", tint: .orange, title: "网络不可用", detail: nil, updatedAt: updatedAt)
-                dataBody(source, now: now)
-                    .opacity(0.55)
-            } else {
-                problemRow(icon: "wifi.slash", tint: .orange, message: "网络不可用")
-            }
-        case .ready, .refreshing:
-            dataBody(source, now: now)
-        case .unconfigured:
-            EmptyView()
-        }
-    }
-
-    @ViewBuilder
-    private func dataBody(_ source: QuotaSource, now: Date) -> some View {
-        switch source.kind {
-        case .subscription:
-            subscriptionBody(source, now: now)
-        case .balance:
-            balanceBody(source)
-        case .usage:
-            usageBody(source)
         }
 
         if !source.notices.isEmpty {

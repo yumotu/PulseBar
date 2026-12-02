@@ -70,16 +70,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if args.contains("--show-quota") { store.page = .quota }
         else if args.contains("--show-apps") { store.page = .applications }
 
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.autosaveName = "PulseBar.Monitor"
-        if let button = item.button {
-            button.target = self
-            button.action = #selector(statusClicked)
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            button.setAccessibilityLabel("PulseBar 系统监控")
-            button.setAccessibilityIdentifier("PulseBar.StatusItem")
+        let render: (() -> Void)?
+        if let index = args.firstIndex(of: "--quota-preview"), args.indices.contains(index + 2) {
+            let fixture = Self.fixture(args[index + 1])
+            let dark = args.contains("--dark")
+            let path = args[index + 2]
+            guard path != "--dark" else { Self.usage("--quota-preview <fixture> <path> [--dark]") }
+            render = { QuotaPreview.render(fixture: fixture, dark: dark, path: path) }
+        } else if let index = args.firstIndex(of: "--preview"), args.indices.contains(index + 1) {
+            let path = args[index + 1]
+            render = { [weak self] in self?.renderPreview(path: path) }
+        } else { render = nil }
+
+        // An offscreen render never shows a status item: a second one would share the running app's saved position.
+        if render == nil {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            item.autosaveName = "PulseBar.Monitor"
+            if let button = item.button {
+                button.target = self
+                button.action = #selector(statusClicked)
+                button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+                button.setAccessibilityLabel("PulseBar 系统监控")
+                button.setAccessibilityIdentifier("PulseBar.StatusItem")
+            }
+            statusItem = item
         }
-        statusItem = item
         let controller = NSViewController()
         controller.view = NSHostingView(rootView: dashboard)
         popover.contentViewController = controller
@@ -95,22 +110,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }.store(in: &subscriptions)
         updateStatus()
 
-        if let index = args.firstIndex(of: "--quota-preview"), args.indices.contains(index + 2) {
-            let fixture = QuotaFixture(rawValue: args[index + 1]) ?? .normal
-            let dark = args.contains("--dark")
-            let path = args[index + 2]
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { QuotaPreview.render(fixture: fixture, dark: dark, path: path) }
-        } else if let index = args.firstIndex(of: "--preview"), args.indices.contains(index + 1) {
-            let path = args[index + 1]
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.renderPreview(path: path) }
+        if let render {
+            // The full panel needs a moment for real readings; a fixture page is complete at once.
+            let delay: TimeInterval = args.contains("--quota-preview") ? 0.5 : 3
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: render)
         } else if args.contains("--show") || args.contains("--show-apps") || args.contains("--show-quota") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.showPopover() }
         }
     }
 
     private static func fixtureArgument(in args: [String]) -> QuotaFixture? {
-        guard let index = args.firstIndex(of: "--fixture"), args.indices.contains(index + 1) else { return nil }
-        return QuotaFixture(rawValue: args[index + 1]) ?? .normal
+        guard let index = args.firstIndex(of: "--fixture") else { return nil }
+        guard args.indices.contains(index + 1) else { usage("--fixture <fixture>") }
+        return fixture(args[index + 1])
+    }
+
+    private static func fixture(_ name: String) -> QuotaFixture {
+        guard let fixture = QuotaFixture(rawValue: name) else { usage("未知的 fixture「\(name)」") }
+        return fixture
+    }
+
+    private static func usage(_ problem: String) -> Never {
+        let names = QuotaFixture.allCases.map(\.rawValue).joined(separator: " | ")
+        fputs("参数错误：\(problem)。fixture 可选：\(names)\n", stderr)
+        exit(2)
     }
 
     private static func demoPreviewPath(in args: [String]) -> String? {

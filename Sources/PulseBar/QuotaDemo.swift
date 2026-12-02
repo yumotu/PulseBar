@@ -1,25 +1,35 @@
 import AppKit
 import SwiftUI
 
+/// Holds the demo's model instances without publishing changes, so hardware samples
+/// only re-render the hosted DashboardView and never invalidate QuotaDemoView's control bar.
+private final class DemoSession: ObservableObject {
+    let preferences: Preferences
+    let store: MonitorStore
+    let quota: QuotaStore
+
+    init(fixture: QuotaFixture) {
+        let demoDefaults = UserDefaults(suiteName: "local.pulsebar.demo") ?? .standard
+        let prefs = Preferences(defaults: demoDefaults)
+        let monitor = MonitorStore(preferences: prefs)
+        monitor.page = .quota
+        self.preferences = prefs
+        self.store = monitor
+        self.quota = QuotaStore(fixture: fixture)
+    }
+}
+
 struct QuotaDemoView: View {
     static let size = NSSize(width: 484, height: 786)
 
     @State private var fixture: QuotaFixture
     @State private var dark: Bool
-    @StateObject private var preferences: Preferences
-    @StateObject private var store: MonitorStore
-    @StateObject private var quota: QuotaStore
+    @StateObject private var session: DemoSession
 
     init(fixture: QuotaFixture = .normal, dark: Bool = false) {
-        let demoDefaults = UserDefaults(suiteName: "local.pulsebar.demo") ?? .standard
-        let prefs = Preferences(defaults: demoDefaults)
-        let monitor = MonitorStore(preferences: prefs)
-        monitor.page = .quota
         _fixture = State(initialValue: fixture)
         _dark = State(initialValue: dark)
-        _preferences = StateObject(wrappedValue: prefs)
-        _store = StateObject(wrappedValue: monitor)
-        _quota = StateObject(wrappedValue: QuotaStore(fixture: fixture))
+        _session = StateObject(wrappedValue: DemoSession(fixture: fixture))
     }
 
     var body: some View {
@@ -28,20 +38,14 @@ struct QuotaDemoView: View {
             Divider()
             ZStack {
                 Color(NSColor.underPageBackgroundColor)
-                DemoPanelHost(dark: dark) {
-                    DashboardView(store: store, preferences: preferences, quota: quota, openActivityMonitor: {
-                        NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))
-                    }, quit: {
-                        NSApp.terminate(nil)
-                    })
-                }
-                .frame(width: 424, height: 692)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(dark ? Color.white.opacity(0.12) : Color.black.opacity(0.10), lineWidth: 0.75)
-                )
-                .shadow(color: .black.opacity(dark ? 0.45 : 0.16), radius: 14, y: 6)
+                DemoPanelHost(session: session, dark: dark)
+                    .frame(width: 424, height: 692)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(dark ? Color.white.opacity(0.12) : Color.black.opacity(0.10), lineWidth: 0.75)
+                    )
+                    .shadow(color: .black.opacity(dark ? 0.45 : 0.16), radius: 14, y: 6)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -59,7 +63,7 @@ struct QuotaDemoView: View {
             .controlSize(.small)
             .frame(width: 150)
             .onChange(of: fixture) { newFixture in
-                quota.load(newFixture)
+                session.quota.load(newFixture)
             }
             Spacer()
             Toggle("深色", isOn: $dark)
@@ -73,25 +77,41 @@ struct QuotaDemoView: View {
     }
 }
 
-/// Hosts the DashboardView inside an NSHostingView whose AppKit appearance tracks the dark toggle,
-/// ensuring both SwiftUI semantic colors and NSColor.windowBackgroundColor switch cleanly.
-private struct DemoPanelHost<Content: View>: NSViewRepresentable {
+/// Hosts DashboardView once inside an NSHostingView and updates its AppKit appearance
+/// only when the dark toggle actually changes.
+private struct DemoPanelHost: NSViewRepresentable {
+    let session: DemoSession
     let dark: Bool
-    let content: Content
 
-    init(dark: Bool, @ViewBuilder content: () -> Content) {
-        self.dark = dark
-        self.content = content()
+    final class Coordinator {
+        var dark: Bool
+        init(dark: Bool) { self.dark = dark }
     }
 
-    func makeNSView(context: Context) -> NSHostingView<Content> {
-        let view = NSHostingView(rootView: content)
+    func makeCoordinator() -> Coordinator {
+        Coordinator(dark: dark)
+    }
+
+    func makeNSView(context: Context) -> NSHostingView<DashboardView> {
+        let view = NSHostingView(rootView: DashboardView(
+            store: session.store,
+            preferences: session.preferences,
+            quota: session.quota,
+            allowsSystemChanges: false,
+            openActivityMonitor: {
+                NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))
+            },
+            quit: {
+                NSApp.terminate(nil)
+            }
+        ))
         view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         return view
     }
 
-    func updateNSView(_ nsView: NSHostingView<Content>, context: Context) {
-        nsView.rootView = content
+    func updateNSView(_ nsView: NSHostingView<DashboardView>, context: Context) {
+        guard context.coordinator.dark != dark else { return }
+        context.coordinator.dark = dark
         nsView.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
     }
 }
@@ -101,7 +121,6 @@ enum QuotaDemo {
     private static var delegate: WindowDelegate?
 
     static func open(fixture: QuotaFixture, dark: Bool) {
-        NSApp.setActivationPolicy(.regular)
         let hosting = NSHostingView(rootView: QuotaDemoView(fixture: fixture, dark: dark))
         hosting.frame = NSRect(origin: .zero, size: QuotaDemoView.size)
         let window = NSWindow(

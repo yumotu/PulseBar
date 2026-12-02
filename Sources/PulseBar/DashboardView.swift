@@ -18,6 +18,7 @@ struct DashboardView: View {
     @ObservedObject var store: MonitorStore
     @ObservedObject var preferences: Preferences
     @ObservedObject var quota: QuotaStore
+    var allowsSystemChanges = true
     var openActivityMonitor: () -> Void
     var quit: () -> Void
 
@@ -25,7 +26,7 @@ struct DashboardView: View {
         VStack(spacing: 0) {
             header
             if store.showingSettings {
-                SettingsPanel(store: store, preferences: preferences)
+                SettingsPanel(store: store, preferences: preferences, allowsSystemChanges: allowsSystemChanges)
             } else {
                 switch store.page {
                 case .overview:
@@ -96,7 +97,7 @@ struct DashboardView: View {
                     store.page = .overview
                 } else {
                     store.showingSettings = true
-                    refreshLoginState()
+                    if allowsSystemChanges { refreshLoginState() }
                 }
             } label: {
                 Image(systemName: showingBack ? "chevron.left" : "slider.horizontal.3")
@@ -273,6 +274,7 @@ struct DashboardView: View {
             .lineLimit(1).fixedSize()
         }
         .foregroundStyle(active ? Palette.cpu : Color.secondary)
+        .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier(identifier)
     }
 
@@ -303,6 +305,7 @@ struct DashboardView: View {
         }
     }
     private func refreshLoginState() {
+        guard allowsSystemChanges else { return }
         store.loginEnabled = SMAppService.mainApp.status == .enabled
         if SMAppService.mainApp.status == .requiresApproval { store.loginMessage = "请在系统设置 → 通用 → 登录项中允许 PulseBar。" }
     }
@@ -389,6 +392,7 @@ struct TrendGraph: View {
 private struct SettingsPanel: View {
     @ObservedObject var store: MonitorStore
     @ObservedObject var preferences: Preferences
+    var allowsSystemChanges = true
 
     var body: some View {
         ScrollView {
@@ -413,9 +417,16 @@ private struct SettingsPanel: View {
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                 }
                 settingsGroup("启动与采集") {
-                    Toggle("登录时启动", isOn: Binding(get: { store.loginEnabled }, set: setLogin))
+                    if allowsSystemChanges {
+                        Toggle("登录时启动", isOn: Binding(get: { store.loginEnabled }, set: setLogin))
+                    } else {
+                        Toggle("登录时启动", isOn: .constant(false))
+                            .disabled(true)
+                        Text("Demo 中不可用")
+                            .font(.system(size: 10)).foregroundStyle(.secondary)
+                    }
                     Toggle("暂停采集", isOn: $preferences.paused)
-                    if let message = store.loginMessage {
+                    if allowsSystemChanges, let message = store.loginMessage {
                         Text(message).font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         if SMAppService.mainApp.status == .requiresApproval {
                             Button("打开登录项设置") { SMAppService.openSystemSettingsLoginItems() }
@@ -444,6 +455,7 @@ private struct SettingsPanel: View {
     }
 
     private func setLogin(_ enabled: Bool) {
+        guard allowsSystemChanges else { return }
         do {
             if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
             let status = SMAppService.mainApp.status

@@ -108,8 +108,8 @@ enum QuotaFixtures {
 
     private static func deepseek(state: QuotaSourceState = .ready, personal: String = "33.15", insufficient: Bool = false,
                                  updatedAt: Date? = nil) -> QuotaSource {
-        let company = QuotaGauge(id: "balance", label: "余额", kind: .balance, amount: "217.05", currency: "CNY")
-        let own = QuotaGauge(id: "balance", label: "余额", kind: .balance, amount: personal, currency: "CNY")
+        let company = QuotaGauge(id: "deepseek-balance", label: "余额", kind: .balance, amount: "217.05", currency: "CNY")
+        let own = QuotaGauge(id: "personal-balance", label: "余额", kind: .balance, amount: personal, currency: "CNY")
         let groups = [QuotaGroup(id: "deepseek", models: ["DeepSeek"], gauges: [company]),
                       QuotaGroup(id: "personal", models: ["个人 DeepSeek API"], gauges: [own])]
         let notices: [QuotaNotice] = insufficient ? [
