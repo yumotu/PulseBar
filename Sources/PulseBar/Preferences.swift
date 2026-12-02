@@ -81,7 +81,7 @@ final class MonitorStore: ObservableObject {
     @Published private(set) var snapshot = Snapshot()
     @Published private(set) var history: [HistoryPoint] = []
     @Published var showingSettings = false
-    @Published var showingApplications = false
+    @Published var page: DashboardPage = .overview
     @Published var applicationSort: ApplicationSort = .cpu
     @Published var loginEnabled = false
     @Published var loginMessage: String?

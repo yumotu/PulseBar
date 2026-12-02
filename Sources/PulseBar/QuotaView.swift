@@ -307,7 +307,7 @@ struct QuotaView: View {
             }
             .padding(.vertical, 2)
         case .idle:
-            Text("尚未读取")
+            Text("等待首次刷新")
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
                 .padding(.vertical, 2)

@@ -20,7 +20,7 @@ enum PulseBarMain {
             return
         }
         let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
+        app.setActivationPolicy(arguments.contains("--quota-demo") ? .regular : .accessory)
         let delegate = AppDelegate()
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
@@ -46,21 +46,40 @@ enum PulseBarMain {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let preferences = Preferences()
     private lazy var store = MonitorStore(preferences: preferences)
-    private var statusItem: NSStatusItem!
+    private lazy var quota = QuotaStore(fixture: Self.fixtureArgument(in: CommandLine.arguments))
+    private var statusItem: NSStatusItem?
     private let popover = NSPopover()
     private var subscriptions = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if CommandLine.arguments.contains("--show-apps") { store.showingApplications = true }
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.autosaveName = "PulseBar.Monitor"
-        if let button = statusItem.button {
+        let args = CommandLine.arguments
+        if let path = Self.demoPreviewPath(in: args) {
+            let fixture = Self.fixtureArgument(in: args) ?? .normal
+            let dark = args.contains("--dark")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                QuotaDemo.renderPreview(fixture: fixture, dark: dark, path: path)
+            }
+            return
+        }
+        if args.contains("--quota-demo") {
+            let fixture = Self.fixtureArgument(in: args) ?? .normal
+            QuotaDemo.open(fixture: fixture, dark: args.contains("--dark"))
+            return
+        }
+
+        if args.contains("--show-quota") { store.page = .quota }
+        else if args.contains("--show-apps") { store.page = .applications }
+
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.autosaveName = "PulseBar.Monitor"
+        if let button = item.button {
             button.target = self
             button.action = #selector(statusClicked)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.setAccessibilityLabel("PulseBar 系统监控")
             button.setAccessibilityIdentifier("PulseBar.StatusItem")
         }
+        statusItem = item
         let controller = NSViewController()
         controller.view = NSHostingView(rootView: dashboard)
         popover.contentViewController = controller
@@ -76,7 +95,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }.store(in: &subscriptions)
         updateStatus()
 
-        let args = CommandLine.arguments
         if let index = args.firstIndex(of: "--quota-preview"), args.indices.contains(index + 2) {
             let fixture = QuotaFixture(rawValue: args[index + 1]) ?? .normal
             let dark = args.contains("--dark")
@@ -85,13 +103,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if let index = args.firstIndex(of: "--preview"), args.indices.contains(index + 1) {
             let path = args[index + 1]
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.renderPreview(path: path) }
-        } else if args.contains("--show") || args.contains("--show-apps") {
+        } else if args.contains("--show") || args.contains("--show-apps") || args.contains("--show-quota") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.showPopover() }
         }
     }
 
+    private static func fixtureArgument(in args: [String]) -> QuotaFixture? {
+        guard let index = args.firstIndex(of: "--fixture"), args.indices.contains(index + 1) else { return nil }
+        return QuotaFixture(rawValue: args[index + 1]) ?? .normal
+    }
+
+    private static func demoPreviewPath(in args: [String]) -> String? {
+        guard let index = args.firstIndex(of: "--quota-demo-preview"), args.indices.contains(index + 1) else { return nil }
+        return args[index + 1]
+    }
+
     private var dashboard: DashboardView {
-        DashboardView(store: store, preferences: preferences, openActivityMonitor: { [weak self] in
+        DashboardView(store: store, preferences: preferences, quota: quota, openActivityMonitor: { [weak self] in
             self?.popover.performClose(nil)
             NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))
         }, quit: { NSApp.terminate(nil) })
@@ -111,15 +139,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let menu = NSMenu()
             addMenuItem("打开监控面板", action: #selector(openOverview), menu: menu)
             addMenuItem("应用占用排行…", action: #selector(openApplications), menu: menu)
+            addMenuItem("模型额度…", action: #selector(openQuota), menu: menu)
             addMenuItem("偏好设置…", action: #selector(openSettings), menu: menu)
             menu.addItem(.separator())
             addMenuItem(preferences.paused ? "继续监控" : "暂停采集", action: #selector(togglePause), menu: menu)
             menu.addItem(.separator())
             addMenuItem("退出 PulseBar", action: #selector(quit), menu: menu)
             popover.performClose(nil)
-            statusItem.menu = menu
-            statusItem.button?.performClick(nil)
-            statusItem.menu = nil
+            statusItem?.menu = menu
+            statusItem?.button?.performClick(nil)
+            statusItem?.menu = nil
         } else if popover.isShown { popover.performClose(nil) }
         else { showPopover() }
     }
@@ -131,15 +160,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showPopover() {
-        guard let button = statusItem.button else { return }
+        guard let button = statusItem?.button else { return }
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
     }
 
-    @objc private func openOverview() { store.showingSettings = false; store.showingApplications = false; showPopover() }
-    @objc private func openApplications() { store.showingSettings = false; store.showingApplications = true; showPopover() }
-    @objc private func openSettings() { store.showingApplications = false; store.showingSettings = true; showPopover() }
+    @objc private func openOverview() { store.showingSettings = false; store.page = .overview; showPopover() }
+    @objc private func openApplications() { store.showingSettings = false; store.page = .applications; showPopover() }
+    @objc private func openQuota() { store.showingSettings = false; store.page = .quota; showPopover() }
+    @objc private func openSettings() { store.showingSettings = true; showPopover() }
     @objc private func togglePause() { preferences.paused.toggle() }
     @objc private func quit() { NSApp.terminate(nil) }
 

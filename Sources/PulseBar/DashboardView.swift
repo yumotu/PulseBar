@@ -10,9 +10,14 @@ enum Palette {
     static let upload = Color(red: 0.50, green: 0.43, blue: 0.86)
 }
 
+enum DashboardPage {
+    case overview, applications, quota
+}
+
 struct DashboardView: View {
     @ObservedObject var store: MonitorStore
     @ObservedObject var preferences: Preferences
+    @ObservedObject var quota: QuotaStore
     var openActivityMonitor: () -> Void
     var quit: () -> Void
 
@@ -21,15 +26,51 @@ struct DashboardView: View {
             header
             if store.showingSettings {
                 SettingsPanel(store: store, preferences: preferences)
-            } else if store.showingApplications {
-                ApplicationsView(store: store, preferences: preferences)
             } else {
-                overview
+                switch store.page {
+                case .overview:
+                    overview
+                case .applications:
+                    ApplicationsView(store: store, preferences: preferences)
+                case .quota:
+                    QuotaView(quota: quota)
+                }
             }
             footer
         }
         .frame(width: 424, height: 692)
         .background(Color(NSColor.windowBackgroundColor))
+    }
+
+    private var showingQuota: Bool { !store.showingSettings && store.page == .quota }
+    private var showingBack: Bool { store.showingSettings || store.page != .overview }
+
+    private var headerTitle: String {
+        if store.showingSettings { return "偏好设置" }
+        switch store.page {
+        case .overview: return "PulseBar"
+        case .applications: return "应用占用"
+        case .quota: return "模型额度"
+        }
+    }
+
+    private var quotaHasProblem: Bool {
+        quota.sources.contains {
+            switch $0.state {
+            case .unauthorized, .offline, .failed: return true
+            default: return false
+            }
+        }
+    }
+
+    private var headerSubtitle: String {
+        if showingQuota { return "各提供方的用量接口 · 只读" }
+        return preferences.paused ? "已暂停 · 保留最后一次数据" : "实时监控 · 每 \(preferences.intervalLabel) 刷新"
+    }
+
+    private var headerDotColor: Color {
+        if showingQuota { return quotaHasProblem ? Color.orange : Palette.gpu }
+        return preferences.paused ? Color.orange : Palette.gpu
     }
 
     private var header: some View {
@@ -39,28 +80,33 @@ struct DashboardView: View {
                 Image(systemName: "waveform.path.ecg").font(.system(size: 19, weight: .medium)).foregroundStyle(.white)
             }.frame(width: 38, height: 38)
             VStack(alignment: .leading, spacing: 2) {
-                Text(store.showingSettings ? "偏好设置" : store.showingApplications ? "应用占用" : "PulseBar").font(.system(size: 19, weight: .semibold, design: .rounded))
+                Text(headerTitle).font(.system(size: 19, weight: .semibold, design: .rounded))
                 HStack(spacing: 4) {
-                    Circle().fill(preferences.paused ? Color.orange : Palette.gpu).frame(width: 5, height: 5)
-                    Text(preferences.paused ? "已暂停 · 保留最后一次数据" : "实时监控 · 每 \(preferences.intervalLabel) 刷新")
+                    Circle().fill(headerDotColor).frame(width: 5, height: 5)
+                    Text(headerSubtitle)
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                 }
             }
             Spacer()
-            Text(store.showingSettings || store.showingApplications ? "" : "本机").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+            Text(showingBack ? "" : "本机").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
             Button {
-                if store.showingApplications && !store.showingSettings { store.showingApplications = false }
-                else { store.showingSettings.toggle() }
-                refreshLoginState()
+                if store.showingSettings {
+                    store.showingSettings = false
+                } else if store.page != .overview {
+                    store.page = .overview
+                } else {
+                    store.showingSettings = true
+                    refreshLoginState()
+                }
             } label: {
-                Image(systemName: store.showingSettings || store.showingApplications ? "chevron.left" : "slider.horizontal.3")
+                Image(systemName: showingBack ? "chevron.left" : "slider.horizontal.3")
                     .font(.system(size: 13, weight: .medium))
                     .frame(width: 28, height: 28)
                     .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
             }
             .buttonStyle(.plain)
-            .help(store.showingSettings || store.showingApplications ? "返回监控" : "偏好设置")
-            .accessibilityLabel(store.showingSettings || store.showingApplications ? "返回监控" : "偏好设置")
+            .help(showingBack ? "返回监控" : "偏好设置")
+            .accessibilityLabel(showingBack ? "返回监控" : "偏好设置")
         }
         .padding(.horizontal, 18).padding(.top, 17).padding(.bottom, 14)
     }
@@ -84,7 +130,7 @@ struct DashboardView: View {
                     }.accessibilityLabel("各核心 CPU 占用")
                 }
                 .contentShape(Rectangle())
-                .onTapGesture { store.applicationSort = .cpu; store.showingApplications = true }
+                .onTapGesture { store.applicationSort = .cpu; store.page = .applications }
                 .help("点击查看 CPU 应用占用排行")
                 MetricCard(title: "内存", symbol: "memorychip", tint: Palette.memory,
                     value: MetricFormat.percent(store.snapshot.memory.fraction),
@@ -98,7 +144,7 @@ struct DashboardView: View {
                     }
                 }
                 .contentShape(Rectangle())
-                .onTapGesture { store.applicationSort = .memory; store.showingApplications = true }
+                .onTapGesture { store.applicationSort = .memory; store.page = .applications }
                 .help("点击查看内存应用占用排行")
                 MetricCard(title: "GPU", symbol: "square.3.layers.3d", tint: Palette.gpu,
                     value: MetricFormat.percent(store.snapshot.gpu.usage),
@@ -189,18 +235,19 @@ struct DashboardView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 12) {
-            Button {
-                store.showingSettings = false
-                store.showingApplications.toggle()
-            } label: {
-                Label(store.showingApplications ? "系统总览" : "应用排行", systemImage: store.showingApplications ? "square.grid.2x2" : "list.number")
+        HStack(spacing: 10) {
+            footerPageButton("总览", symbol: "square.grid.2x2", target: .overview, identifier: "navigation.overview")
+            footerPageButton("应用排行", symbol: "list.number", target: .applications, identifier: "navigation.applications")
+            footerPageButton("模型额度", symbol: "gauge.with.dots.needle.33percent", target: .quota, identifier: "navigation.quota")
+            Button(action: openActivityMonitor) {
+                HStack(spacing: 3) {
+                    Image(systemName: "waveform.path")
+                    Text("活动监视器")
+                }
+                .lineLimit(1).fixedSize()
             }
-            .foregroundStyle(Palette.cpu)
-            .accessibilityIdentifier("navigation.applications")
-            Button(action: openActivityMonitor) { Label("活动监视器", systemImage: "waveform.path") }
-                .help("打开 macOS 活动监视器")
-            Spacer()
+            .help("打开 macOS 活动监视器")
+            Spacer(minLength: 2)
             Button { preferences.paused.toggle() } label: {
                 Image(systemName: preferences.paused ? "play.fill" : "pause.fill").frame(width: 20, height: 20)
             }.help(preferences.paused ? "继续监控" : "暂停采集").accessibilityLabel(preferences.paused ? "继续监控" : "暂停采集")
@@ -209,8 +256,24 @@ struct DashboardView: View {
                 .keyboardShortcut("q")
         }
         .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(.secondary)
-        .padding(.horizontal, 20).padding(.vertical, 10)
+        .padding(.horizontal, 18).padding(.vertical, 10)
         .background(.primary.opacity(0.025))
+    }
+
+    private func footerPageButton(_ title: String, symbol: String, target: DashboardPage, identifier: String) -> some View {
+        let active = !store.showingSettings && store.page == target
+        return Button {
+            store.showingSettings = false
+            store.page = target
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: symbol)
+                Text(title)
+            }
+            .lineLimit(1).fixedSize()
+        }
+        .foregroundStyle(active ? Palette.cpu : Color.secondary)
+        .accessibilityIdentifier(identifier)
     }
 
     private func points(_ keyPath: KeyPath<HistoryPoint, Double?>) -> [PlotPoint] {
