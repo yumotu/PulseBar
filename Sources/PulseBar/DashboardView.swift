@@ -439,7 +439,7 @@ private struct SettingsPanel: View {
                 settingsGroup("额度提醒") {
                     Toggle("额度提醒", isOn: $preferences.quotaAlerts)
                         .accessibilityIdentifier("quota.alerts")
-                    Text("剩余额度每跨过 25%（75% / 50% / 25% / 0%）提醒一次；首次提醒时系统会询问通知权限。若未收到提醒，请在系统设置 → 通知中允许 PulseBar。")
+                    Text("剩余额度每跨过 75% / 50% / 25% / 10% / 5% 各提醒一次，用尽时再提醒一次；首次提醒时系统会询问通知权限。若未收到提醒，请在系统设置 → 通知中允许 PulseBar。")
                         .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Button("发送测试提醒") {
                         guard allowsSystemChanges else { return }

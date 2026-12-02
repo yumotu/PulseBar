@@ -27,13 +27,15 @@ struct QuotaAlertsTests {
         #expect(evaluate(0.22, &state).isEmpty)
     }
 
-    @Test func everyQuarterStepAnnouncesOnce() {
+    @Test func everyStepAnnouncesOnce() {
         var state = QuotaAlertRules.State()
         let reset = now.addingTimeInterval(3_600)
         #expect(evaluate(0.76, &state).isEmpty)
         #expect(evaluate(0.74, &state).map(\.threshold) == [75])
         #expect(evaluate(0.49, &state).map(\.threshold) == [50])
         #expect(evaluate(0.24, &state).map(\.threshold) == [25])
+        #expect(evaluate(0.09, &state).map(\.threshold) == [10])
+        #expect(evaluate(0.049, &state).map(\.threshold) == [5])
         #expect(evaluate(0.0, &state).map(\.threshold) == [0])
         #expect(evaluate(0.0, &state).isEmpty)
         // A new cycle re-arms even though the previous one had announced every step.

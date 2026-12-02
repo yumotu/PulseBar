@@ -1,10 +1,11 @@
 import Foundation
 
-/// Decides when a subscription window deserves a reminder: once for each 25% step of remaining
-/// allowance (75%, 50%, 25%, 0%), per window per reset cycle. The same figures never announce twice.
+/// Decides when a subscription window deserves a reminder: once as remaining allowance crosses
+/// 75%, 50%, 25%, 10% and 5%, and once more when it runs out. Per window per reset cycle, the same
+/// figures never announce twice.
 public enum QuotaAlertRules {
     /// Remaining percentages that each trigger one reminder.
-    public static let thresholds = [75, 50, 25, 0]
+    public static let thresholds = [75, 50, 25, 10, 5, 0]
 
     public struct GaugeState: Codable, Sendable, Equatable {
         /// Identifies one reset cycle; empty when the window reports no reset time.
