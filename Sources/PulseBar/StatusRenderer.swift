@@ -2,7 +2,7 @@ import AppKit
 import PulseCore
 
 enum StatusRenderer {
-    static func image(snapshot: Snapshot, preferences: Preferences) -> NSImage {
+    static func image(snapshot: Snapshot, preferences: Preferences, quota: QuotaSummary.Tightest? = nil) -> NSImage {
         var columns: [(String, String, CGFloat)] = []
         let s = snapshot
         for metric in BarMetric.allCases where preferences.shows(metric) {
@@ -16,6 +16,9 @@ enum StatusRenderer {
                                 "↓ " + MetricFormat.rate(s.network.download, compact: true), 77))
             case .battery:
                 if let battery = s.battery { columns.append((battery.charging ? "BAT +" : "BAT", MetricFormat.percent(battery.percent), 41)) }
+            case .quota:
+                let value = quota.map { QuotaFormat.remaining($0.gauge.remaining, limitReached: $0.gauge.limitReached) } ?? "—"
+                columns.append(("AI", value, 41))
             }
         }
         let compact = preferences.compact

@@ -19,6 +19,14 @@ enum PulseBarMain {
             print(ApplicationReport.make(snapshot: sampler.sample()))
             return
         }
+        if arguments.contains("--quota-diagnose") {
+            diagnoseQuota()
+            return
+        }
+        if let index = arguments.firstIndex(of: "--status-preview"), arguments.indices.contains(index + 1) {
+            statusPreview(arguments, path: arguments[index + 1])
+            return
+        }
         let app = NSApplication.shared
         app.setActivationPolicy(arguments.contains("--quota-demo") ? .regular : .accessory)
         let delegate = AppDelegate()
@@ -41,12 +49,83 @@ enum PulseBarMain {
             if index + 1 < count { Thread.sleep(forTimeInterval: 1) }
         }
     }
+
+    // Renders the menu bar image to a PNG so its columns can be reviewed without a screen capture.
+    private static func statusPreview(_ arguments: [String], path: String) {
+        let sampler = SystemSampler()
+        _ = sampler.sample()
+        Thread.sleep(forTimeInterval: 1.1)
+        let snapshot = sampler.sample()
+        let defaults = UserDefaults(suiteName: "local.pulsebar.statuspreview") ?? .standard
+        let preferences = Preferences(defaults: defaults)
+        preferences.metrics = ["cpu", "memory", "quota"]
+        preferences.compact = arguments.contains("--compact")
+        var tightest: QuotaSummary.Tightest?
+        if let index = arguments.firstIndex(of: "--fixture"), arguments.indices.contains(index + 1),
+           let fixture = QuotaFixture(rawValue: arguments[index + 1]) {
+            tightest = QuotaSummary.tightest(in: QuotaFixtures.make(fixture, now: Date()))
+        }
+        let dark = arguments.contains("--dark")
+        var image = StatusRenderer.image(snapshot: snapshot, preferences: preferences, quota: tightest)
+        image.isTemplate = false
+        if dark { image = tinted(image, .white) }
+        let scale: CGFloat = 3
+        let width = Int((image.size.width * scale).rounded(.up))
+        let height = Int((image.size.height * scale).rounded(.up))
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+                                            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { exit(2) }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        (dark ? NSColor(white: 0.08, alpha: 1) : NSColor.white).setFill()
+        NSRect(x: 0, y: 0, width: width, height: height).fill()
+        image.draw(in: NSRect(x: 0, y: 0, width: width, height: height))
+        NSGraphicsContext.restoreGraphicsState()
+        guard let png = bitmap.representation(using: .png, properties: [:]) else { exit(2) }
+        do {
+            try png.write(to: URL(fileURLWithPath: path))
+            print("Preview: \(path)")
+        } catch {
+            fputs("Preview failed: \(error)\n", stderr)
+            exit(2)
+        }
+    }
+
+    private static func tinted(_ image: NSImage, _ color: NSColor) -> NSImage {
+        let result = NSImage(size: image.size)
+        result.lockFocus()
+        let rect = NSRect(origin: .zero, size: image.size)
+        image.draw(in: rect)
+        color.set()
+        rect.fill(using: .sourceAtop)
+        result.unlockFocus()
+        result.isTemplate = false
+        return result
+    }
+
+    // Prints what every source actually reports right now, without credentials or account details.
+    private static func diagnoseQuota() {
+        let client = QuotaClient()
+        let sources = QuotaCatalog.order.map { client.fetch($0) }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(sources), let text = String(data: data, encoding: .utf8) {
+            print(text)
+        } else {
+            fputs("无法编码额度数据\n", stderr)
+            exit(2)
+        }
+    }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let preferences = Preferences()
     private lazy var store = MonitorStore(preferences: preferences)
-    private lazy var quota = QuotaStore(fixture: Self.fixtureArgument(in: CommandLine.arguments))
+    private lazy var quota: QuotaStore = {
+        if let fixture = Self.fixtureArgument(in: CommandLine.arguments) { return QuotaStore(fixture: fixture) }
+        return QuotaStore()
+    }()
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
     private var subscriptions = Set<AnyCancellable>()
@@ -101,22 +180,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.contentSize = NSSize(width: 424, height: 692)
         popover.behavior = .transient
         popover.animates = false
+        popover.delegate = self
         store.loginEnabled = SMAppService.mainApp.status == .enabled
         store.$snapshot.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.updateStatus() }
+        }.store(in: &subscriptions)
+        quota.$sources.sink { [weak self] _ in
             DispatchQueue.main.async { self?.updateStatus() }
         }.store(in: &subscriptions)
         preferences.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { self?.updateStatus() }
         }.store(in: &subscriptions)
+        preferences.$paused.sink { [weak self] paused in self?.quota.setPaused(paused) }.store(in: &subscriptions)
+        preferences.$metrics.sink { [weak self] metrics in self?.quota.setBackgroundEnabled(metrics.contains("quota")) }
+            .store(in: &subscriptions)
         updateStatus()
+        if args.contains("--show-quota") { quota.setActive(true) }
 
         if let render {
             // The full panel needs a moment for real readings; a fixture page is complete at once.
-            let delay: TimeInterval = args.contains("--quota-preview") ? 0.5 : 3
+            let delay = Self.doubleArgument("--preview-wait", in: args) ?? (args.contains("--quota-preview") ? 0.5 : 3)
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: render)
         } else if args.contains("--show") || args.contains("--show-apps") || args.contains("--show-quota") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.showPopover() }
         }
+    }
+
+    func popoverDidShow(_ notification: Notification) { quota.setActive(true) }
+    func popoverDidClose(_ notification: Notification) { quota.setActive(false) }
+
+    private static func doubleArgument(_ flag: String, in args: [String]) -> TimeInterval? {
+        guard let index = args.firstIndex(of: flag), args.indices.contains(index + 1) else { return nil }
+        return Double(args[index + 1])
     }
 
     private static func fixtureArgument(in args: [String]) -> QuotaFixture? {
@@ -150,10 +245,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateStatus() {
         guard let button = statusItem?.button else { return }
-        button.image = StatusRenderer.image(snapshot: store.snapshot, preferences: preferences)
+        let tightest = QuotaSummary.tightest(in: quota.sources)
+        button.image = StatusRenderer.image(snapshot: store.snapshot, preferences: preferences, quota: tightest)
         button.imagePosition = .imageOnly
         let s = store.snapshot
-        button.toolTip = "PulseBar\(preferences.paused ? " · 已暂停" : "")\nCPU \(MetricFormat.percent(s.cpu.usage)) · 内存 \(MetricFormat.percent(s.memory.fraction)) · GPU \(MetricFormat.percent(s.gpu.usage))\n磁盘已用 \(MetricFormat.percent(s.disk.fraction)) · ↓ \(MetricFormat.rate(s.network.download)) · ↑ \(MetricFormat.rate(s.network.upload))\n点击查看详情，右键打开快捷菜单"
+        let quotaLine: String
+        if let tightest {
+            let name = quota.sources.first { $0.id == tightest.source }?.name ?? tightest.source
+            let remaining = QuotaFormat.remaining(tightest.gauge.remaining, limitReached: tightest.gauge.limitReached)
+            let suffix = QuotaFormat.reset(tightest.gauge.resetsAt, now: Date()).map { "，\($0)" } ?? ""
+            quotaLine = "模型额度：\(name) \(tightest.gauge.label) 剩余 \(remaining)\(suffix)"
+        } else {
+            quotaLine = "模型额度：尚未读取"
+        }
+        button.toolTip = "PulseBar\(preferences.paused ? " · 已暂停" : "")\nCPU \(MetricFormat.percent(s.cpu.usage)) · 内存 \(MetricFormat.percent(s.memory.fraction)) · GPU \(MetricFormat.percent(s.gpu.usage))\n磁盘已用 \(MetricFormat.percent(s.disk.fraction)) · ↓ \(MetricFormat.rate(s.network.download)) · ↑ \(MetricFormat.rate(s.network.upload))\n\(quotaLine)\n点击查看详情，右键打开快捷菜单"
         button.setAccessibilityValue(button.toolTip)
     }
 

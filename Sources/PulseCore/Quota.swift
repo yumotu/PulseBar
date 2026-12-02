@@ -184,14 +184,15 @@ public enum QuotaFormat {
         return .healthy
     }
 
-    /// Relative while under a day away, otherwise the calendar moment.
-    public static func reset(_ date: Date?, now: Date, calendar: Calendar = .current) -> String? {
+    /// Relative while under a day away, otherwise the calendar moment. The verb is 重置 for windows
+    /// and 恢复 for a model that is capped right now.
+    public static func reset(_ date: Date?, now: Date, verb: String = "重置", calendar: Calendar = .current) -> String? {
         guard let date else { return nil }
         let seconds = date.timeIntervalSince(now)
-        if seconds <= 60 { return "1 分钟内重置" }
-        if seconds < 3600 { return "\(Int(seconds / 60)) 分钟后重置" }
-        if seconds < 86400 { return "\(Int(seconds / 3600)) 小时 \(Int(seconds / 60) % 60) 分后重置" }
-        return dateTime(date, now: now, calendar: calendar) + " 重置"
+        if seconds <= 60 { return "1 分钟内\(verb)" }
+        if seconds < 3600 { return "\(Int(seconds / 60)) 分钟后\(verb)" }
+        if seconds < 86400 { return "\(Int(seconds / 3600)) 小时 \(Int(seconds / 60) % 60) 分后\(verb)" }
+        return dateTime(date, now: now, calendar: calendar) + " \(verb)"
     }
 
     public static func clock(_ date: Date, calendar: Calendar = .current) -> String {

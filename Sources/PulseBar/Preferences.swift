@@ -3,7 +3,7 @@ import Combine
 import PulseCore
 
 enum BarMetric: String, CaseIterable, Identifiable {
-    case cpu, memory, gpu, disk, network, battery
+    case cpu, memory, gpu, disk, network, battery, quota
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -13,6 +13,7 @@ enum BarMetric: String, CaseIterable, Identifiable {
         case .disk: return "磁盘"
         case .network: return "网络"
         case .battery: return "电池"
+        case .quota: return "模型额度"
         }
     }
 }

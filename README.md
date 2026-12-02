@@ -26,6 +26,23 @@ bash Scripts/install.sh
 
 相同外层 `.app` 下的辅助进程合并。可从父进程链识别归属的命令行进程计入父应用，其余按可执行文件分组。新进程、PID 重用、暂停恢复、唤醒后的首个速率显示 `—`；无法读取的进程会计数提示。排行最短每 2 秒采样一次；总览刷新间隔大于 2 秒时，排行跟随该间隔。内存分组加总不等于整机已用内存。
 
+## 模型额度（1.2.0）
+
+面板第三页“模型额度”汇总本机各提供方还能用多少。所有数据都是只读的：
+
+| 来源 | 取法 | 能读到什么 |
+| --- | --- | --- |
+| 谷歌反重力 | 运行 `agy --print /usage --output-format json` | 分组 × 每周 / 5 小时窗口的剩余比例与重置时间 |
+| Codex（ChatGPT 套餐） | `GET https://chatgpt.com/backend-api/wham/usage`，凭据取自 `~/.codex/auth.json` | 5 小时与每周两个账户级窗口、重置券数量、受限模型的恢复时间 |
+| DeepSeek 官方 API | `GET https://api.deepseek.com/user/balance`，key 从 cc-switch 数据库只读取出 | 每个 key 的余额 |
+| 其他提供方 | 只读查询 cc-switch 的 `proxy_request_logs` | 近 24 小时按模型的请求数、tokens 与失败数；这类来源没有额度接口 |
+
+- 反重力按分组计额度，同组模型共用（Gemini 4 Neon / Carbon / Hydrogen / Orchestrator 为一组，Antigravity 里的 Claude 与 GPT 模型为另一组）；Codex 的模型共用一个账户级额度。
+- 凭据只在内存中使用，只发往上面列出的官方接口，不写盘、不写日志，不出现在诊断、报告或界面文字里。PulseBar 不刷新、不改写任何登录态；登录过期时提示到对应应用重新登录。
+- 刷新：Codex、DeepSeek 与其他提供方每 5 分钟，反重力每次查询约 6 秒、每 30 分钟一次；打开面板或点击刷新按钮时按需刷新，暂停采集时停止自动刷新。反重力的查询日志写入 `~/Library/Caches/local.pulsebar.monitor/`，不在它自己的目录里累积。
+- 菜单栏可开启“模型额度”项（默认关闭），显示所有订阅窗口里最紧的剩余百分比；未开启时只在打开面板时刷新。
+- 本机未登录 Claude 官方套餐，因此不显示官方额度；不提供额度接口的来源只显示已用量。
+
 ## 指标
 
 | 指标 | 采集方式与含义 |
@@ -36,11 +53,12 @@ bash Scripts/install.sh
 | 磁盘 | Data 卷 `statfs` 实际可用空间，不把可清理空间算作空闲；内置 `IOBlockStorageDriver` 的读写字节差值 |
 | 网络 | SystemConfiguration 主路由网卡；`NET_RT_IFLIST2` 64 位收发计数器；避免将物理网卡和 VPN 重复相加 |
 | 电池 | IOPowerSources 电量、充电和接入电源状态；台式机自动隐藏 |
+| 模型额度 | 谷歌反重力 / Codex / DeepSeek 余额 / cc-switch 已用量；只读凭据，请求各提供方的官方用量接口 |
 | 其他 | 两分钟趋势、开机运行时长、系统温控状态、活动监视器入口 |
 
 刚启动、唤醒、切换网卡、恢复采集后的首次速率显示 `—`，下次采样即开始计算。暂停时保留最后一份数据，状态明确显示“已暂停”。网络“本次运行累计”只累计有效采样期间的差值，暂停和睡眠间隙不补算。内存数字的四舍五入、文件缓存口径可能与其他工具不同。
 
-采集在串行后台队列执行，不运行 shell 监控命令，不要求 sudo，无遥测，无远程依赖。GPU 驱动字段随硬件和系统版本变化，本机 Apple M1 读数已纳入实际验证；没有数据时不会用模拟值代替。当前安装包针对 Apple Silicon 构建，源代码最低系统版本为 macOS 13；其他硬件需在对应机器重新构建并验证。
+系统指标在串行后台队列采集，不运行 shell 监控命令，不要求 sudo，无遥测；除模型额度页访问上面列出的官方用量接口外没有网络请求。GPU 驱动字段随硬件和系统版本变化，本机 Apple M1 读数已纳入实际验证；没有数据时不会用模拟值代替。当前安装包针对 Apple Silicon 构建，源代码最低系统版本为 macOS 13；其他硬件需在对应机器重新构建并验证。
 
 ## 构建与验证
 
@@ -50,24 +68,31 @@ bash Scripts/install.sh
 bash Scripts/check.sh
 bash Scripts/build.sh
 dist/PulseBar.app/Contents/MacOS/PulseBar --diagnose --samples 3
+dist/PulseBar.app/Contents/MacOS/PulseBar --quota-diagnose
 dist/PulseBar.app/Contents/MacOS/PulseBar --report
 open dist/PulseBar.app
 ```
 
 `check.sh` 使用 Swift Testing，并自动处理仅安装 Command Line Tools 时的框架搜索路径。`build.sh` 生成图标、应用包并进行本机 ad hoc 签名；不包含 Apple Developer ID 签名和公证，面向本机使用。分发给其他电脑前应使用自己的 Developer ID 重新签名并公证。
 
-诊断模式输出真实采样 JSON，不启动图形界面。截图模式用真实采样渲染 SwiftUI 面板：
+诊断模式输出真实采样 JSON，不启动图形界面；`--quota-diagnose` 读取各来源当前的额度并输出 JSON（不含凭据与账号信息）。截图模式用真实采样渲染 SwiftUI 面板：
 
 ```sh
 dist/PulseBar.app/Contents/MacOS/PulseBar --preview /tmp/PulseBar-preview.png
 dist/PulseBar.app/Contents/MacOS/PulseBar --show-apps --preview /tmp/PulseBar-applications.png
+dist/PulseBar.app/Contents/MacOS/PulseBar --show-quota --preview /tmp/PulseBar-quota.png --preview-wait 15
+dist/PulseBar.app/Contents/MacOS/PulseBar --status-preview /tmp/PulseBar-status.png --fixture normal
+bash Scripts/quota-preview.sh
+dist/PulseBar.app/Contents/MacOS/PulseBar --quota-demo
 ```
+
+`quota-preview.sh` 用假数据渲染额度页的每个状态；`--quota-demo` 打开用假数据驱动的交互式面板，可在正常、空、加载、离线、失败、登录过期、边界等场景间切换。
 
 ## 代码
 
-- `Sources/PulseCore`：数据模型、系统采集、差值计算、格式化。
+- `Sources/PulseCore`：数据模型、系统采集、差值计算、格式化；模型额度的数据结构与各来源的解析。
 - `Sources/CPlatform`：主路由接口的 64 位网络计数器。
-- `Sources/PulseBar`：菜单栏、中文面板、偏好设置、登录启动。
-- `Tests/PulseCoreTests`：计数器回绕、重置、内存口径、真实硬件采样测试。
+- `Sources/PulseBar`：菜单栏、中文面板、偏好设置、登录启动；模型额度的取数（凭据读取、官方用量接口、agy 子进程、cc-switch 只读查询）。
+- `Tests/PulseCoreTests`：计数器回绕、重置、内存口径、真实硬件采样；额度解析与格式化测试。
 
 GPU 字段参考 [Stats](https://github.com/exelban/stats)，相关 MIT 许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

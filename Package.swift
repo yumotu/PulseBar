@@ -9,7 +9,7 @@ let package = Package(
         .target(name: "CPlatform", linkerSettings: [.linkedFramework("SystemConfiguration")]),
         .target(name: "PulseCore", dependencies: ["CPlatform"], linkerSettings: [.linkedFramework("IOKit")]),
         .executableTarget(name: "PulseBar", dependencies: ["PulseCore"], linkerSettings: [
-            .linkedFramework("AppKit"), .linkedFramework("ServiceManagement")
+            .linkedFramework("AppKit"), .linkedFramework("ServiceManagement"), .linkedLibrary("sqlite3")
         ]),
         .testTarget(name: "PulseCoreTests", dependencies: ["PulseCore", "CPlatform"])
     ],
