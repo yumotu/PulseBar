@@ -36,13 +36,24 @@ public struct ConversationRate: Sendable, Codable, Equatable {
 /// The prices of one model: the standard rate plus the conditions that switch to another.
 public struct ConversationRateCard: Sendable, Equatable {
     public var standard: ConversationRate
-    /// OpenAI bills a request above 272K input tokens at a higher rate.
-    public var longContext: ConversationRate?
+    /// The rate for a request longer than `aboveTokens` input tokens.
+    public var longContext: ConversationTier?
     /// DeepSeek halves its prices outside weekday peak hours in Beijing time.
     public var offPeak: ConversationRate?
 
-    public init(_ standard: ConversationRate, longContext: ConversationRate? = nil, offPeak: ConversationRate? = nil) {
+    public init(_ standard: ConversationRate, longContext: ConversationTier? = nil, offPeak: ConversationRate? = nil) {
         self.standard = standard; self.longContext = longContext; self.offPeak = offPeak
+    }
+}
+
+/// A rate that applies once a request's input grows past a number of tokens: OpenAI switches at
+/// 272K, Claude Haiku 5.5 at 100K.
+public struct ConversationTier: Sendable, Equatable {
+    public var aboveTokens: Int
+    public var rate: ConversationRate
+
+    public init(aboveTokens: Int, _ rate: ConversationRate) {
+        self.aboveTokens = aboveTokens; self.rate = rate
     }
 }
 
@@ -68,7 +79,7 @@ public enum ModelPricing {
 
     public static func rate(for model: String, at date: Date = Date(), promptTokens: Int = 0) -> ConversationRate? {
         guard let card = rateCard(for: model) else { return nil }
-        if promptTokens > longContextThreshold, let long = card.longContext { return long }
+        if let tier = card.longContext, promptTokens > tier.aboveTokens { return tier.rate }
         if let offPeak = card.offPeak, !isPeak(date) { return offPeak }
         return card.standard
     }
@@ -87,9 +98,13 @@ public enum ModelPricing {
         ConversationRateCard(ConversationRate(input: input, cachedInput: cached, output: output))
     }
 
-    private static func claude(_ input: Double, _ cached: Double, _ output: Double) -> ConversationRateCard {
+    private static func claude(_ input: Double, _ cached: Double, _ output: Double,
+                               aboveHundredK: ConversationRate? = nil) -> ConversationRateCard {
         // Anthropic charges 1.25x the input price for a five-minute cache write.
-        ConversationRateCard(ConversationRate(input: input, cachedInput: cached, cacheWrite: input * 1.25, output: output))
+        let tier = aboveHundredK.map { ConversationTier(aboveTokens: 100_000,
+            ConversationRate(input: $0.input, cachedInput: $0.input * 0.1, cacheWrite: $0.input * 1.25, output: $0.output)) }
+        return ConversationRateCard(ConversationRate(input: input, cachedInput: cached, cacheWrite: input * 1.25, output: output),
+                                    longContext: tier)
     }
 
     private static let deepSeekFlash = ConversationRateCard(
@@ -103,25 +118,25 @@ public enum ModelPricing {
         // OpenAI: short context, and above 272K input tokens.
         "gpt-6.1-terra": ConversationRateCard(
             ConversationRate(input: 1.00, cachedInput: 0.05, output: 5.00),
-            longContext: ConversationRate(input: 2.00, cachedInput: 0.10, output: 7.50)),
+            longContext: ConversationTier(aboveTokens: 272_000, ConversationRate(input: 2.00, cachedInput: 0.10, output: 7.50))),
         "gpt-6.1-sol": ConversationRateCard(
             ConversationRate(input: 2.00, cachedInput: 0.10, output: 10.00),
-            longContext: ConversationRate(input: 4.00, cachedInput: 0.20, output: 15.00)),
+            longContext: ConversationTier(aboveTokens: 272_000, ConversationRate(input: 4.00, cachedInput: 0.20, output: 15.00))),
         "gpt-6.2-sol": ConversationRateCard(
             ConversationRate(input: 2.00, cachedInput: 0.10, output: 10.00),
-            longContext: ConversationRate(input: 4.00, cachedInput: 0.20, output: 15.00)),
+            longContext: ConversationTier(aboveTokens: 272_000, ConversationRate(input: 4.00, cachedInput: 0.20, output: 15.00))),
         "gpt-6.2-astra": ConversationRateCard(
             ConversationRate(input: 8.00, cachedInput: 0.40, output: 40.00),
-            longContext: ConversationRate(input: 16.00, cachedInput: 0.80, output: 60.00)),
+            longContext: ConversationTier(aboveTokens: 272_000, ConversationRate(input: 16.00, cachedInput: 0.80, output: 60.00))),
         "gpt-6-astra": ConversationRateCard(
             ConversationRate(input: 10.00, cachedInput: 1.00, output: 50.00),
-            longContext: ConversationRate(input: 20.00, cachedInput: 2.00, output: 75.00)),
+            longContext: ConversationTier(aboveTokens: 272_000, ConversationRate(input: 20.00, cachedInput: 2.00, output: 75.00))),
         "gpt-6-sol": ConversationRateCard(
             ConversationRate(input: 2.00, cachedInput: 0.20, output: 10.00),
-            longContext: ConversationRate(input: 4.00, cachedInput: 0.40, output: 15.00)),
+            longContext: ConversationTier(aboveTokens: 272_000, ConversationRate(input: 4.00, cachedInput: 0.40, output: 15.00))),
         "gpt-6-luna": ConversationRateCard(
             ConversationRate(input: 0.10, cachedInput: 0.01, output: 0.50),
-            longContext: ConversationRate(input: 0.20, cachedInput: 0.02, output: 0.75)),
+            longContext: ConversationTier(aboveTokens: 272_000, ConversationRate(input: 0.20, cachedInput: 0.02, output: 0.75))),
         // Google Gemini, standard tier; thinking is billed as output.
         "gemini-4-neon": gemini(3.00, 0.15, 15.00),
         "gemini-4-carbon": gemini(4.00, 0.20, 20.00),
@@ -132,7 +147,8 @@ public enum ModelPricing {
         "claude-opus-5": claude(5.00, 0.50, 25.00),
         "claude-sonnet-5-5": claude(2.00, 0.10, 10.00),
         "claude-sonnet-5": claude(2.00, 0.20, 10.00),
-        "claude-haiku-5-5": claude(0.10, 0.01, 0.50),
+        // Haiku 5.5 lists a second price for prompts above 100K tokens.
+        "claude-haiku-5-5": claude(0.10, 0.01, 0.50, aboveHundredK: ConversationRate(input: 0.50, output: 2.50)),
         // DeepSeek's USD list; flash also answers to its version and legacy names.
         "deepseek-flash": deepSeekFlash,
         "deepseek-v4.1-flash": deepSeekFlash,

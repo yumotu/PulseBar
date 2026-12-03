@@ -27,7 +27,8 @@ struct ModelPricingTests {
     @Test func quotedPricesMatchTheProvidersPages() throws {
         let terra = try #require(ModelPricing.rateCard(for: "gpt-6.1-terra"))
         #expect(terra.standard == ConversationRate(input: 1.00, cachedInput: 0.05, output: 5.00))
-        #expect(terra.longContext == ConversationRate(input: 2.00, cachedInput: 0.10, output: 7.50))
+        #expect(terra.longContext == ConversationTier(aboveTokens: 272_000,
+            ConversationRate(input: 2.00, cachedInput: 0.10, output: 7.50)))
         let astra = try #require(ModelPricing.rateCard(for: "gpt-6.2-astra"))
         #expect(astra.standard == ConversationRate(input: 8.00, cachedInput: 0.40, output: 40.00))
         #expect(ModelPricing.rateCard(for: "gemini-4-neon")?.standard == ConversationRate(input: 3.00, cachedInput: 0.15, output: 15.00))
@@ -50,6 +51,17 @@ struct ModelPricingTests {
         #expect(standard?.output == 5.00)
         #expect(long?.output == 7.50)
         #expect(ModelPricing.rate(for: "gemini-4-neon", promptTokens: 900_000)?.output == 15.00)
+    }
+
+    @Test func haikuSwitchesToItsLongPromptPriceAtHundredK() throws {
+        let card = try #require(ModelPricing.rateCard(for: "claude-haiku-5-5"))
+        #expect(card.standard == ConversationRate(input: 0.10, cachedInput: 0.01, cacheWrite: 0.125, output: 0.50))
+        #expect(card.longContext?.aboveTokens == 100_000)
+        #expect(ModelPricing.rate(for: "claude-haiku-5-5", promptTokens: 100_000)?.output == 0.50)
+        let long = try #require(ModelPricing.rate(for: "claude-haiku-5-5", promptTokens: 100_001))
+        #expect(long == ConversationRate(input: 0.50, cachedInput: 0.05, cacheWrite: 0.625, output: 2.50))
+        // The other Claude models list one price for any prompt length.
+        #expect(ModelPricing.rateCard(for: "claude-sonnet-5-5")?.longContext == nil)
     }
 
     @Test func deepSeekChargesHalfOutsideBeijingWeekdayPeak() {
