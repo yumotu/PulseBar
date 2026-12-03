@@ -14,10 +14,10 @@ final class ConversationStore: ObservableObject {
     private var generation = 0
     private var lastAttempt: Date?
 
-    init() {
+    init(period: ConversationPeriod = .today) {
         fixture = nil
-        period = .today
-        report = ConversationReport(period: .today, state: .loading)
+        self.period = period
+        report = ConversationReport(period: period, state: .loading)
     }
 
     init(fixture: ConversationFixture, period: ConversationPeriod = .today, now: Date = Date()) {

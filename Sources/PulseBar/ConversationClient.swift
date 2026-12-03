@@ -17,7 +17,8 @@ struct ConversationClient {
         var codex: [String: FileRecords]
     }
 
-    private static let cacheVersion = 1
+    // Records gained a cache-write figure; an index written before that is parsed again.
+    private static let cacheVersion = 2
 
     private let home: URL
     private let cacheURL: URL
@@ -151,7 +152,8 @@ struct ConversationClient {
         defer { sqlite3_close(database) }
         sqlite3_busy_timeout(database, 5_000)
         let sql = """
-        SELECT request_id, data_source, model, session_id, input_tokens, cache_read_tokens, output_tokens, created_at
+        SELECT request_id, data_source, model, session_id, input_tokens, cache_read_tokens, output_tokens, created_at,
+               cache_creation_tokens
         FROM proxy_request_logs
         WHERE data_source IN ('agy_session', 'dsh_session') AND created_at >= ? AND created_at <= ?
         """
@@ -172,6 +174,7 @@ struct ConversationClient {
                                               inputTokens: Int(sqlite3_column_int64(statement, 4)),
                                               outputTokens: Int(sqlite3_column_int64(statement, 6)),
                                               cacheReadTokens: Int(sqlite3_column_int64(statement, 5)),
+                                              cacheWriteTokens: Int(sqlite3_column_int64(statement, 8)),
                                               session: session))
         }
         return (records, nil)

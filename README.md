@@ -56,8 +56,32 @@ bash Scripts/install.sh
   - Codex：`~/.codex/sessions/**/*.jsonl` 的 `token_count` 增量，输入扣除缓存命中部分；
   - Antigravity / dsh：cc-switch `proxy_request_logs` 中 `agy_session` / `dsh_session` 的请求行。不使用 proxy 行，避免与这两个应用自身的会话记录重复。
 - 输入为未命中缓存的输入 token，缓存读取单列；“轮次”是各来源自己记录的消息 / 模型调用 / 请求数，同一会话可能使用多个模型。
-- 首次统计解析近 7 天变更过的会话文件（本机约 10 秒），之后按文件修改时间与大小缓存到 `~/Library/Caches/local.pulsebar.monitor/conversation-index.json`，只重读变化的文件（约 0.1–0.4 秒）。只读取用量字段，不读取对话正文，也不新增网络请求。
+- 首次统计解析近 7 天变更过的会话文件（本机十几秒），之后按文件修改时间与大小缓存到 `~/Library/Caches/local.pulsebar.monitor/conversation-index.json`，只重读变化的文件（约 0.1–0.4 秒）。只读取用量字段，不读取对话正文，也不新增网络请求。
 - 打开面板、切换周期或点击刷新时重新统计；面板关闭时不统计。文件缺失或个别来源读取失败时会显示其余数据，并列出失败原因。
+
+### 每日折算费用（1.4.0）
+
+- 对话消耗顶部把用量按**各厂商官方 API 的公开标价**折算成美元：今日或近 7 天总额、近 7 天每日柱状图，以及每个模型行各自的费用。金额表示“同样的 token 按官方 API 计费会是多少”；订阅套餐与 cc-switch 网关内的实际用量不按此扣费，也不做汇率换算。
+- 标价取自各厂商定价页的标准档位（截至 2026-12-03），按每条请求各自的时刻与长度计价：
+
+| 提供方 | 来源 |
+| --- | --- |
+| OpenAI | developers.openai.com/api/docs/pricing |
+| Google | aistudio.google.com/docs/pricing |
+| DeepSeek | api-docs.deepseek.com/quick_start/pricing |
+| 智谱 | docs.z.ai/guides/overview/pricing |
+| 阿里云百炼 | alibabacloud.com/help/en/model-studio/model-pricing |
+| Anthropic | Claude API 官方模型定价 |
+
+- 计费规则：
+  - OpenAI GPT-6 系列单次 prompt 超过 272K token 时，整条请求按长上下文档位计价；Claude Haiku 5.5 超过 100K token 时同理；
+  - Anthropic 缓存写入按输入价的 1.25×（Opus 5.5 $5.00/M、Sonnet 5.5 $2.50/M、Haiku 5.5 $0.125/M）；
+  - DeepSeek 在工作日北京时间 09:00–12:00 与 14:00–18:00 为标准价，其余时段半价；不识别法定节假日；
+  - 模型名先转小写、去掉网关前缀（如 `vendor/`）与思考档位后缀，再查价；
+  - Qwen4-Max / Qwen3.8-Flash 的缓存读取没有公开标价：这部分不计入，总额与相关模型前标“≥”；
+  - 表里没有的模型标记“未定价”并在脚注列出，不猜测价格（本机记录里出现过 `gemini-4-hydrogen-tiered-*`）。
+- 单价表在 `Sources/PulseCore/ModelPricing.swift`，改价只需改这一处；`bash Scripts/check.sh` 覆盖模型名归一化、长上下文 / 峰谷价 / 缓存写入价规则与金额格式。
+
 
 ## 指标
 
@@ -97,6 +121,7 @@ open dist/PulseBar.app
 dist/PulseBar.app/Contents/MacOS/PulseBar --preview /tmp/PulseBar-preview.png
 dist/PulseBar.app/Contents/MacOS/PulseBar --show-apps --preview /tmp/PulseBar-applications.png
 dist/PulseBar.app/Contents/MacOS/PulseBar --show-quota --preview /tmp/PulseBar-quota.png --preview-wait 15
+dist/PulseBar.app/Contents/MacOS/PulseBar --show-quota --consumption-period week --preview /tmp/PulseBar-quota-week.png --preview-wait 15
 dist/PulseBar.app/Contents/MacOS/PulseBar --show-settings --preview /tmp/PulseBar-settings.png --preview-height 1080
 dist/PulseBar.app/Contents/MacOS/PulseBar --status-preview /tmp/PulseBar-status.png --fixture normal
 dist/PulseBar.app/Contents/MacOS/PulseBar --quota-alerts-check --fixture normal

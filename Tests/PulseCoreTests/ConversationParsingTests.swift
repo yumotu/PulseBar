@@ -88,9 +88,10 @@ struct ConversationAggregatorTests {
 
     private func record(_ app: ConversationApp = .claudeCode, id: String, model: String = "GLM-5.4",
                         at date: Date? = nil, input: Int = 10, output: Int = 5, cache: Int = 0,
-                        session: String = "s") -> ConversationRecord {
+                        written: Int = 0, session: String = "s") -> ConversationRecord {
         ConversationRecord(app: app, id: id, model: model, at: date ?? at(2, 9),
-                           inputTokens: input, outputTokens: output, cacheReadTokens: cache, session: session)
+                           inputTokens: input, outputTokens: output, cacheReadTokens: cache,
+                           cacheWriteTokens: written, session: session)
     }
 
     @Test func repeatedIdsKeepOnlyTheFullestFigure() {
@@ -150,5 +151,83 @@ struct ConversationAggregatorTests {
         #expect(report.problems == ["一个文件读取失败"])
         #expect(report.footnotes == ["说明"])
         #expect(report.updatedAt == now)
+        #expect(report.cost == nil)
+    }
+
+    private func cost(_ model: String, in report: ConversationReport) -> ConversationModelUsage? {
+        report.models.first { $0.model == model }
+    }
+
+    @Test func eachRequestIsPricedAtItsOwnMomentAndLength() throws {
+        // 10:00 and 12:30 on Wednesday the 2nd in Beijing, an hour either side of the midday break.
+        let beijingMorning = calendar.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 2))!
+        let beijingNoon = calendar.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 4, minute: 30))!
+        let report = ConversationAggregator.report(from: [
+            record(.dsh, id: "p", model: "deepseek-flash", at: beijingMorning, input: 1_000_000, output: 0),
+            record(.dsh, id: "o", model: "deepseek-flash", at: beijingNoon, input: 1_000_000, output: 0),
+            record(.codex, id: "s", model: "gpt-6.1-terra", input: 100_000, output: 0),
+            record(.codex, id: "l", model: "gpt-6.1-terra", input: 300_000, output: 0),
+            record(.codex, id: "q", model: "qwen4-max", input: 1_000_000, output: 0, cache: 5_000_000),
+            record(.claudeCode, id: "u", model: "internal-v9", input: 900_000),
+        ], period: .today, now: now, calendar: calendar)
+        let deepSeek = try #require(cost("deepseek-flash", in: report))
+        #expect(abs((deepSeek.costUSD ?? 0) - 0.45) < 1e-9)
+        #expect(deepSeek.pricing == .full)
+        let terra = try #require(cost("gpt-6.1-terra", in: report))
+        #expect(abs((terra.costUSD ?? 0) - 0.70) < 1e-9)
+        let qwen = try #require(cost("qwen4-max", in: report))
+        #expect(abs((qwen.costUSD ?? 0) - 1.413) < 1e-9)
+        #expect(qwen.pricing == .partial)
+        let unknown = try #require(cost("internal-v9", in: report))
+        #expect(unknown.costUSD == nil)
+        #expect(unknown.pricing == .none)
+
+        let total = try #require(report.cost)
+        #expect(abs(total.total - 2.563) < 1e-9)
+        #expect(total.isPartial)
+        #expect(total.partialModels == ["qwen4-max"])
+        #expect(total.unpricedModels == ["internal-v9"])
+        #expect(total.days.count == 1)
+        #expect(abs((total.days.first?.costUSD ?? 0) - 2.563) < 1e-9)
+    }
+
+    @Test func cacheWritesAreBilledAtTheModelsOwnPrice() throws {
+        let report = ConversationAggregator.report(from: [
+            record(.claudeCode, id: "c", model: "claude-sonnet-5-5", input: 0, output: 0, cache: 1_000_000),
+            record(.claudeCode, id: "w", model: "claude-sonnet-5-5", input: 0, output: 0, written: 1_000_000),
+            record(.codex, id: "o", model: "gpt-6.1-sol", input: 100_000, output: 0),
+        ], period: .today, now: now, calendar: calendar)
+        // A cached read at $0.10 plus a cache write at 1.25x the $2.00 input price.
+        let claude = try #require(cost("claude-sonnet-5-5", in: report))
+        #expect(abs((claude.costUSD ?? 0) - 2.60) < 1e-9)
+        #expect(claude.pricing == .full)
+        let openAI = try #require(cost("gpt-6.1-sol", in: report))
+        #expect(abs((openAI.costUSD ?? 0) - 0.20) < 1e-9)
+    }
+
+    @Test func aWeekListsSevenDaysIncludingTheQuietOnes() throws {
+        let report = ConversationAggregator.report(from: [
+            record(.codex, id: "old", model: "gpt-6-luna", at: at(27, month: 11), input: 100_000, output: 0),
+            record(.codex, id: "new", model: "gpt-6-luna", at: at(2, 9), input: 200_000, output: 0),
+        ], period: .week, now: now, calendar: calendar)
+        let days = try #require(report.cost?.days)
+        #expect(days.count == 7)
+        #expect(ConversationFormat.day(days.first!.date) == "11-26")
+        #expect(ConversationFormat.day(days.last!.date) == "12-02")
+        let expected: [Double] = [0, 0.01, 0, 0, 0, 0, 0.02]
+        #expect(days.count == expected.count)
+        for (day, figure) in zip(days, expected) { #expect(abs(day.costUSD - figure) < 1e-9) }
+        #expect(abs((report.cost?.total ?? 0) - 0.03) < 1e-9)
+    }
+
+    @Test func anUnpricedModelKeepsTheFigureAtZeroAndSaysSo() throws {
+        let report = ConversationAggregator.report(from: [
+            record(.claudeCode, id: "u", model: "internal-v9", input: 500_000, output: 0),
+        ], period: .today, now: now, calendar: calendar)
+        let total = try #require(report.cost)
+        #expect(total.total == 0)
+        #expect(!total.isPartial)
+        #expect(total.unpricedModels == ["internal-v9"])
+        #expect(total.notes.count == 2)
     }
 }

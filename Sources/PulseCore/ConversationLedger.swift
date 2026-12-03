@@ -10,14 +10,18 @@ public struct ConversationRecord: Codable, Sendable, Equatable {
     public var inputTokens: Int
     public var outputTokens: Int
     public var cacheReadTokens: Int
+    public var cacheWriteTokens: Int
     public var session: String
 
     public init(app: ConversationApp, id: String, model: String, at: Date, inputTokens: Int,
-                outputTokens: Int, cacheReadTokens: Int, session: String) {
+                outputTokens: Int, cacheReadTokens: Int, cacheWriteTokens: Int = 0, session: String) {
         self.app = app; self.id = id; self.model = model; self.at = at
         self.inputTokens = inputTokens; self.outputTokens = outputTokens
-        self.cacheReadTokens = cacheReadTokens; self.session = session
+        self.cacheReadTokens = cacheReadTokens; self.cacheWriteTokens = cacheWriteTokens; self.session = session
     }
+
+    /// The whole prompt of the request, which is what a long-context price depends on.
+    public var promptTokens: Int { inputTokens + cacheReadTokens + cacheWriteTokens }
 
     public var weight: Int { inputTokens + outputTokens + cacheReadTokens }
 }
@@ -63,9 +67,13 @@ public enum ConversationAggregator {
             var output = 0
             var cacheRead = 0
             var sessions = Set<String>()
+            var cost = 0.0
         }
         var buckets: [Key: Bucket] = [:]
         var allSessions = Set<String>()
+        var partialKeys = Set<Key>()
+        var unpricedKeys = Set<Key>()
+        var dayCosts: [Date: Double] = [:]
         for record in unique.values {
             let key = Key(app: record.app, model: record.model)
             var bucket = buckets[key] ?? Bucket()
@@ -74,15 +82,28 @@ public enum ConversationAggregator {
             bucket.output += record.outputTokens
             bucket.cacheRead += record.cacheReadTokens
             bucket.sessions.insert(record.session)
+            // The list price of one request depends on when it ran and how long its prompt was.
+            if let rate = ModelPricing.rate(for: record.model, at: record.at, promptTokens: record.promptTokens) {
+                let charge = rate.charge(inputTokens: record.inputTokens, cachedTokens: record.cacheReadTokens,
+                                         writtenTokens: record.cacheWriteTokens, outputTokens: record.outputTokens)
+                bucket.cost += charge.priced
+                if charge.unpricedTokens > 0 { partialKeys.insert(key) }
+                dayCosts[calendar.startOfDay(for: record.at), default: 0] += charge.priced
+            } else {
+                unpricedKeys.insert(key)
+            }
             buckets[key] = bucket
             allSessions.insert("\(record.app.rawValue)|\(record.session)")
         }
 
         let appOrder = Dictionary(uniqueKeysWithValues: ConversationApp.allCases.enumerated().map { ($1, $0) })
         let models = buckets.map { key, bucket in
-            ConversationModelUsage(app: key.app, model: key.model, turns: bucket.turns,
-                                   inputTokens: bucket.input, outputTokens: bucket.output,
-                                   cacheReadTokens: bucket.cacheRead, sessions: bucket.sessions.count)
+            let unpriced = unpricedKeys.contains(key)
+            return ConversationModelUsage(app: key.app, model: key.model, turns: bucket.turns,
+                                          inputTokens: bucket.input, outputTokens: bucket.output,
+                                          cacheReadTokens: bucket.cacheRead, sessions: bucket.sessions.count,
+                                          costUSD: unpriced ? nil : bucket.cost,
+                                          pricing: unpriced ? .none : partialKeys.contains(key) ? .partial : .full)
         }.sorted { left, right in
             let leftOrder = appOrder[left.app] ?? 0
             let rightOrder = appOrder[right.app] ?? 0
@@ -90,8 +111,16 @@ public enum ConversationAggregator {
             return (left.inputTokens + left.outputTokens) > (right.inputTokens + right.outputTokens)
         }
 
+        var days: [ConversationDay] = []
+        for offset in 0..<(period == .today ? 1 : 7) {
+            let date = calendar.date(byAdding: .day, value: offset, to: start) ?? start
+            days.append(ConversationDay(date: date, costUSD: dayCosts[date] ?? 0))
+        }
+        let cost = ConversationCost(total: models.reduce(0) { $0 + ($1.costUSD ?? 0) }, days: days,
+                                    partialModels: models.filter { $0.pricing == .partial }.map(\.model),
+                                    unpricedModels: models.filter { $0.pricing == .none }.map(\.model))
         return ConversationReport(period: period, state: models.isEmpty ? .empty : .ready, models: models,
                                   sessionCount: allSessions.count, updatedAt: now,
-                                  problems: problems, footnotes: footnotes)
+                                  problems: problems, footnotes: footnotes, cost: models.isEmpty ? nil : cost)
     }
 }

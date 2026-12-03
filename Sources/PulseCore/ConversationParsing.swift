@@ -23,14 +23,16 @@ public enum ConversationParsing {
         let input = usage["input_tokens"] as? Int ?? 0
         let output = usage["output_tokens"] as? Int ?? 0
         let cacheRead = usage["cache_read_input_tokens"] as? Int ?? 0
-        guard input + output + cacheRead > 0 else { return nil }
+        let cacheWrite = usage["cache_creation_input_tokens"] as? Int ?? 0
+        guard input + output + cacheRead + cacheWrite > 0 else { return nil }
         guard let model = message["model"] as? String, !model.isEmpty, model != "<synthetic>" else { return nil }
         guard let at = date(from: root["timestamp"]) else { return nil }
         let session = (root["sessionId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackSession
         let id = (message["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             ?? "\(session)-\(Int(at.timeIntervalSince1970))-\(input)-\(output)-\(cacheRead)"
         return ConversationRecord(app: .claudeCode, id: id, model: model, at: at, inputTokens: input,
-                                  outputTokens: output, cacheReadTokens: cacheRead, session: session)
+                                  outputTokens: output, cacheReadTokens: cacheRead,
+                                  cacheWriteTokens: cacheWrite, session: session)
     }
 
     /// The model a Codex event reports, carried forward to the next token count.
@@ -51,12 +53,13 @@ public enum ConversationParsing {
         let rawInput = last["input_tokens"] as? Int ?? 0
         let cached = last["cached_input_tokens"] as? Int ?? 0
         let output = last["output_tokens"] as? Int ?? 0
+        let written = last["cache_write_input_tokens"] as? Int ?? 0
         let input = max(0, rawInput - cached)
-        guard input + output + cached > 0 else { return nil }
+        guard input + output + cached + written > 0 else { return nil }
         guard let at = date(from: root["timestamp"]) else { return nil }
         return ConversationRecord(app: .codex, id: "\(session):\(sequence)",
                                   model: model.isEmpty ? "unknown" : model, at: at,
                                   inputTokens: input, outputTokens: output, cacheReadTokens: cached,
-                                  session: session)
+                                  cacheWriteTokens: written, session: session)
     }
 }

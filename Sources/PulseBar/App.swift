@@ -231,7 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }()
     private lazy var conversation: ConversationStore = {
         if Self.fixtureArgument(in: CommandLine.arguments) != nil { return ConversationStore(fixture: .normal) }
-        return ConversationStore()
+        return ConversationStore(period: Self.consumptionPeriod(in: CommandLine.arguments))
     }()
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
