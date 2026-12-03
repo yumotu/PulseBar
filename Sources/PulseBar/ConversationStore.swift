@@ -6,6 +6,8 @@ import PulseCore
 /// records on a background queue; fixture mode drives the demo and previews.
 final class ConversationStore: ObservableObject {
     @Published private(set) var report: ConversationReport
+    /// How quickly the models answered in the last ten minutes; nil until a source provides it.
+    @Published private(set) var pace: ConversationPaceState?
 
     private let client = ConversationClient()
     private let queue = DispatchQueue(label: "local.pulsebar.conversation", qos: .utility)
@@ -24,6 +26,7 @@ final class ConversationStore: ObservableObject {
         self.fixture = fixture
         self.period = period
         report = ConversationFixtures.make(fixture, period: period, now: now)
+        pace = ConversationFixtures.pace(fixture, now: now)
     }
 
     // MARK: - Live
@@ -78,5 +81,6 @@ final class ConversationStore: ObservableObject {
     func load(_ fixture: ConversationFixture) {
         self.fixture = fixture
         report = ConversationFixtures.make(fixture, period: period)
+        pace = ConversationFixtures.pace(fixture)
     }
 }

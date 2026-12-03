@@ -703,6 +703,13 @@ private struct ConversationSection: View {
             .padding(.horizontal, 2)
 
             VStack(alignment: .leading, spacing: 10) {
+                if let pace = store.pace {
+                    ConversationPaceStrip(state: pace)
+                    Rectangle()
+                        .fill(.primary.opacity(0.06))
+                        .frame(height: 0.5)
+                }
+
                 stateBody
 
                 if !report.problems.isEmpty {
@@ -939,6 +946,231 @@ private struct ConversationSection: View {
     private func rowIdentifier(_ row: ConversationModelUsage) -> String {
         let safeModel = row.model.replacingOccurrences(of: " ", with: "-")
         return "conversation.row.\(row.app.rawValue).\(safeModel)"
+    }
+}
+
+private struct ConversationPaceStrip: View {
+    let state: ConversationPaceState
+
+    @MainActor
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
+    var body: some View {
+        Group {
+            switch state {
+            case .ready(let pace):
+                readyBody(pace)
+            case .loading:
+                VStack(alignment: .leading, spacing: 6) {
+                    paceTitleLabel
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.75)
+                            .frame(width: 12, height: 12)
+                        Text("正在读取最近 10 分钟的请求…")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 1)
+                }
+            case .idle:
+                VStack(alignment: .leading, spacing: 5) {
+                    paceTitleLabel
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("最近 10 分钟没有请求")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.primary)
+                        Text("面板打开期间每 30 秒更新。")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            case .unavailable(let hint):
+                VStack(alignment: .leading, spacing: 6) {
+                    paceTitleLabel
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "info.circle")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 1)
+                        Text(hint)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+        .accessibilityIdentifier("conversation.pace")
+    }
+
+    private var paceTitleLabel: some View {
+        Text("最近 10 分钟")
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(.secondary)
+    }
+
+    private static let unmeasurableDecodeHelp = "回复太短或一次性到达，测不出解码速度。"
+
+    private func readyBody(_ pace: ConversationPace) -> some View {
+        let untimedOnly = pace.timedRequests == 0
+        let unmeasurableDecode = pace.timedRequests > 0 && pace.tokensPerSecond == nil
+        return VStack(alignment: .leading, spacing: 8) {
+            headerRow(pace)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .top, spacing: 10) {
+                    statColumn(
+                        label: "速度",
+                        value: ConversationFormat.tokensPerMinute(pace.outputTokensPerMinute),
+                        caption: "输出 token / 分钟",
+                        help: "最近 10 分钟内所有请求的输出 token，平均到每分钟。",
+                        identifier: "conversation.pace.speed"
+                    )
+                    statColumn(
+                        label: "TTFT",
+                        value: ConversationFormat.latency(ms: untimedOnly ? nil : pace.firstTokenMs),
+                        caption: untimedOnly ? nil : "首 token 延迟 · 中位数",
+                        help: "从发出请求到收到第一个 token 的时间，取中位数。",
+                        identifier: "conversation.pace.ttft"
+                    )
+                    statColumn(
+                        label: "解码速度",
+                        value: ConversationFormat.tokensPerSecond(untimedOnly ? nil : pace.tokensPerSecond),
+                        caption: untimedOnly ? nil : "token / 秒",
+                        help: "收到第一个 token 之后每秒生成的 token 数，按输出长度加权。",
+                        valueHelp: unmeasurableDecode ? Self.unmeasurableDecodeHelp : nil,
+                        identifier: "conversation.pace.decode"
+                    )
+                }
+
+                if untimedOnly {
+                    Text("\(pace.requests) 次请求都没有计时记录：非流式请求不记录首 token。")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if pace.models.count >= 2 {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(pace.models) { model in
+                        modelLine(model)
+                    }
+                }
+            }
+
+            Text("计时取自 cc-switch 转发的请求。")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func headerRow(_ pace: ConversationPace) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            paceTitleLabel
+            Spacer(minLength: 4)
+            Text(headerSummary(pace))
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
+        }
+    }
+
+    private func headerSummary(_ pace: ConversationPace) -> String {
+        let time = Self.timeFormatter.string(from: pace.updatedAt)
+        if pace.timedRequests < pace.requests {
+            return "\(pace.requests) 次请求 · \(pace.timedRequests) 次有计时 · \(time) 更新"
+        }
+        return "\(pace.requests) 次请求 · \(time) 更新"
+    }
+
+    private func statColumn(label: String, value: String, caption: String?, help: String,
+                            valueHelp: String? = nil, identifier: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+            if let valueHelp {
+                Text(value)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .help(valueHelp)
+            } else {
+                Text(value)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+            if let caption {
+                Text(caption)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .help(help)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(identifier)
+    }
+
+    @ViewBuilder
+    private func modelLine(_ model: ConversationPace.Model) -> some View {
+        let row = HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(model.app.title)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                Text(model.model)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .frame(minWidth: 0, alignment: .leading)
+
+            Spacer(minLength: 4)
+
+            Text(modelMetricsText(model))
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .accessibilityElement(children: .combine)
+
+        if model.timedRequests > 0 && model.tokensPerSecond == nil {
+            row
+                .contentShape(Rectangle())
+                .help(Self.unmeasurableDecodeHelp)
+        } else {
+            row
+        }
+    }
+
+    private func modelMetricsText(_ model: ConversationPace.Model) -> String {
+        if model.timedRequests == 0 {
+            return "\(model.requests) 次 · 无计时"
+        }
+        return "\(model.requests) 次 · TTFT \(ConversationFormat.latency(ms: model.firstTokenMs)) · 解码 \(ConversationFormat.tokensPerSecond(model.tokensPerSecond))"
     }
 }
 

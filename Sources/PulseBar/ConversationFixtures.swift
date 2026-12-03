@@ -82,6 +82,61 @@ enum ConversationFixtures {
         return models
     }
 
+    /// A recent ten-minute window that tells the same story as the fixture's day or week.
+    static func pace(_ fixture: ConversationFixture, now: Date = Date()) -> ConversationPaceState {
+        func timed(_ app: ConversationApp, _ model: String, output: Int, first: Int, tokensPerSecond: Double,
+                   minutesAgo: Double) -> ConversationTiming {
+            ConversationTiming(app: app, model: model, at: now.addingTimeInterval(-minutesAgo * 60),
+                               outputTokens: output, firstTokenMs: first,
+                               totalMs: first + Int((Double(output) / tokensPerSecond * 1_000).rounded()))
+        }
+        func untimed(_ app: ConversationApp, _ model: String, output: Int, minutesAgo: Double) -> ConversationTiming {
+            ConversationTiming(app: app, model: model, at: now.addingTimeInterval(-minutesAgo * 60), outputTokens: output)
+        }
+        switch fixture {
+        case .normal:
+            var timings: [ConversationTiming] = []
+            let firsts = [8_200, 9_400, 10_100, 10_800, 11_200, 11_900, 12_600, 13_400, 15_200, 18_900]
+            for index in 0..<126 {
+                let output = index < 50 ? 1_800 + (index % 7) * 200 : index < 96 ? 150 + (index % 5) * 50 : 9 + (index % 6) * 9
+                timings.append(timed(.claudeCode, "GLM-5.4", output: output, first: firsts[index % 10] + (index / 10) * 15,
+                                     tokensPerSecond: 110, minutesAgo: Double(index % 10) * 0.96 + 0.4))
+            }
+            for index in 0..<74 {
+                timings.append(untimed(.claudeCode, "GLM-5.4", output: 10 + (index % 5) * 6,
+                                       minutesAgo: Double(index % 10) * 0.97 + 0.2))
+            }
+            for index in 0..<6 {
+                timings.append(timed(.dsh, "deepseek-flash", output: 800 + (index % 4) * 260, first: 590 + (index % 3) * 130,
+                                     tokensPerSecond: 172, minutesAgo: Double(index) * 1.7 + 0.5))
+                timings.append(timed(.antigravity, "gemini-4-neon-high", output: 1_200 + (index % 5) * 200,
+                                     first: 1_200 + (index % 3) * 300, tokensPerSecond: 95, minutesAgo: Double(index) * 1.6 + 0.3))
+            }
+            return .ready(ConversationPaceRule.measure(timings, now: now))
+        case .partial:
+            var timings = (0..<14).map { untimed(.claudeCode, "GLM-5.4", output: 20 + ($0 % 5) * 9, minutesAgo: Double($0) * 0.66 + 0.3) }
+            timings += [
+                timed(.claudeCode, "GLM-5.4", output: 2_400, first: 13_400, tokensPerSecond: 108, minutesAgo: 1.2),
+                timed(.claudeCode, "GLM-5.4", output: 190, first: 12_100, tokensPerSecond: 112, minutesAgo: 3.4),
+                timed(.claudeCode, "GLM-5.4", output: 1_960, first: 13_900, tokensPerSecond: 109, minutesAgo: 6.1),
+                timed(.claudeCode, "GLM-5.4", output: 3_100, first: 14_200, tokensPerSecond: 111, minutesAgo: 8.8),
+            ]
+            return .ready(ConversationPaceRule.measure(timings, now: now))
+        case .edge:
+            return .ready(ConversationPaceRule.measure([
+                timed(.codex, "gpt-6-luna", output: 1, first: 860, tokensPerSecond: 100, minutesAgo: 2),
+                ConversationTiming(app: .codex, model: "gpt-6-luna", at: now.addingTimeInterval(-5 * 60),
+                                   outputTokens: 400, firstTokenMs: 2_000, totalMs: 2_000),
+            ], now: now))
+        case .empty:
+            return .idle
+        case .unavailable:
+            return .unavailable("未找到 cc-switch 的请求记录，速度无法统计。")
+        case .loading:
+            return .loading
+        }
+    }
+
     /// Prices a row with the standard official rate, so mock figures follow the real table.
     private static func row(_ app: ConversationApp, _ model: String, turns: Int?, input: Int,
                             output: Int, cache: Int, sessions: Int) -> ConversationModelUsage {

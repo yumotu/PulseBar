@@ -2,13 +2,14 @@ import Foundation
 
 /// Which application's own conversation record a figure came from.
 public enum ConversationApp: String, Sendable, Codable, CaseIterable {
-    case claudeCode, codex, antigravity, dsh, other
+    case claudeCode, codex, antigravity, dsh, claudeDesktop, other
     public var title: String {
         switch self {
         case .claudeCode: return "Claude Code"
         case .codex: return "Codex"
         case .antigravity: return "Antigravity"
         case .dsh: return "dsh"
+        case .claudeDesktop: return "Claude 桌面版"
         case .other: return "其他"
         }
     }
