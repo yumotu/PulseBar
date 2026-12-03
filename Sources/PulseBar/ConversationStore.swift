@@ -6,8 +6,10 @@ import PulseCore
 /// records on a background queue; fixture mode drives the demo and previews.
 final class ConversationStore: ObservableObject {
     @Published private(set) var report: ConversationReport
-    /// How quickly the models answered in the last ten minutes; nil until a source provides it.
+    /// How quickly the models answered in the ten minutes before the last reading.
     @Published private(set) var pace: ConversationPaceState?
+    private static let paceInterval: TimeInterval = 30
+    private var paceTimer: DispatchSourceTimer?
 
     private let client = ConversationClient()
     private let queue = DispatchQueue(label: "local.pulsebar.conversation", qos: .utility)
@@ -20,6 +22,7 @@ final class ConversationStore: ObservableObject {
         fixture = nil
         self.period = period
         report = ConversationReport(period: period, state: .loading)
+        pace = .loading
     }
 
     init(fixture: ConversationFixture, period: ConversationPeriod = .today, now: Date = Date()) {
@@ -31,10 +34,18 @@ final class ConversationStore: ObservableObject {
 
     // MARK: - Live
 
-    /// The popover opened; figures are recounted when they are older than the refresh window.
+    /// The popover opened; spend is recounted when it is older than the refresh window, while the
+    /// pace of the last ten minutes is read at once and then twice a minute until the popover closes.
     func setActive(_ active: Bool) {
-        guard fixture == nil, active else { return }
-        refreshIfStale()
+        guard fixture == nil else { return }
+        if active {
+            refreshIfStale()
+            refreshPace()
+            startPaceTimer()
+        } else {
+            paceTimer?.cancel()
+            paceTimer = nil
+        }
     }
 
     func refreshIfStale(now: Date = Date()) {
@@ -63,6 +74,26 @@ final class ConversationStore: ObservableObject {
                 if self.period == period { self.report = result }
             }
         }
+        // The refresh button stands behind both readings; a period switch only moves the window of the spend.
+        if paceTimer != nil { refreshPace() }
+    }
+
+    func refreshPace() {
+        guard fixture == nil else { return }
+        let now = Date()
+        queue.async { [weak self] in
+            let result = self?.client.pace(now: now) ?? .unavailable("读取已取消。")
+            DispatchQueue.main.async { self?.pace = result }
+        }
+    }
+
+    private func startPaceTimer() {
+        guard paceTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + Self.paceInterval, repeating: Self.paceInterval)
+        timer.setEventHandler { [weak self] in self?.refreshPace() }
+        timer.resume()
+        paceTimer = timer
     }
 
     func setPeriod(_ period: ConversationPeriod) {

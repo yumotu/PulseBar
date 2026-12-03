@@ -82,6 +82,22 @@ bash Scripts/install.sh
   - 表里没有的模型标记“未定价”并在脚注列出，不猜测价格（本机记录里出现过 `gemini-4-hydrogen-tiered-*`）。
 - 单价表在 `Sources/PulseCore/ModelPricing.swift`，改价只需改这一处；`bash Scripts/check.sh` 覆盖模型名归一化、长上下文 / 峰谷价 / 缓存写入价规则与金额格式。
 
+### 响应速度（1.5.0）
+
+- 对话消耗顶部显示最近 10 分钟的响应情况，不随“今天 / 近 7 天”切换：
+
+| 指标 | 含义 |
+| --- | --- |
+| 速度 | 窗口内所有请求的输出 token，平均到每分钟 |
+| TTFT | 从发出请求到收到第一个 token 的时间，取中位数 |
+| 解码速度 | 收到第一个 token 之后每秒生成的 token 数，按输出长度加权，长回复比短回复影响大 |
+
+- 窗口内有多个模型时逐个列出请求次数、TTFT 与解码速度；同一模型被多个应用使用时才标出应用名。
+- 计时取自 cc-switch 的请求日志（`proxy_request_logs`）：`first_token_ms` 是首 token 延迟，`latency_ms` 是整条请求耗时，两者之差是解码时间；`duration_ms` 目前全为空，不使用。
+- 只有流式请求记录首 token。非流式请求计入速度，不计入 TTFT 与解码速度，标题栏写明“N 次有计时”；回复只有一个 token 或一次性到达时测不出解码速度，显示“—”。不经过 cc-switch 的请求不会出现。
+- Codex 的会话行与它的 `proxy` 行是同一批请求，只读 `proxy` 行和 Antigravity、dsh 的会话行；失败的请求与没有任何 token 的空请求不计入。
+- 面板打开期间每 30 秒重新读取一次（只查询网关里最近 10 分钟的行，不解析会话文件），点击刷新按钮也会更新；面板关闭后不再查询。
+
 
 ## 指标
 
@@ -127,17 +143,18 @@ dist/PulseBar.app/Contents/MacOS/PulseBar --status-preview /tmp/PulseBar-status.
 dist/PulseBar.app/Contents/MacOS/PulseBar --quota-alerts-check --fixture normal
 dist/PulseBar.app/Contents/MacOS/PulseBar --conversation-diagnose --period today
 dist/PulseBar.app/Contents/MacOS/PulseBar --conversation-diagnose --period week --at 2026-12-01T15:59:59Z
+dist/PulseBar.app/Contents/MacOS/PulseBar --pace-diagnose
 bash Scripts/quota-preview.sh
 dist/PulseBar.app/Contents/MacOS/PulseBar --quota-demo
 ```
 
-`quota-preview.sh` 用假数据渲染额度页的每个状态；`--quota-demo` 打开用假数据驱动的交互式面板，可在正常、空、加载、离线、失败、登录过期、边界等场景间切换。`--quota-alerts-check` 对一组假数据跑两遍提醒规则并输出 JSON：第一遍是应当发出的提醒，第二遍应为空，用于确认同一数值不会重复提醒；它不发送通知、不写入已提醒记录。
+`--pace-diagnose` 读取网关最近 10 分钟的请求计时并输出 JSON（可加 `--at` 指定窗口结束时刻）。`quota-preview.sh` 用假数据渲染额度页的每个状态；`--quota-demo` 打开用假数据驱动的交互式面板，可在正常、空、加载、离线、失败、登录过期、边界等场景间切换。`--quota-alerts-check` 对一组假数据跑两遍提醒规则并输出 JSON：第一遍是应当发出的提醒，第二遍应为空，用于确认同一数值不会重复提醒；它不发送通知、不写入已提醒记录。
 
 ## 代码
 
-- `Sources/PulseCore`：数据模型、系统采集、差值计算、格式化；模型额度的数据结构与各来源的解析；对话消耗的记录、聚合与本地记录解析。
+- `Sources/PulseCore`：数据模型、系统采集、差值计算、格式化；模型额度的数据结构与各来源的解析；对话消耗的记录、聚合、官方单价与本地记录解析；最近 10 分钟响应速度的计时规则。
 - `Sources/CPlatform`：主路由接口的 64 位网络计数器。
-- `Sources/PulseBar`：菜单栏、中文面板、偏好设置、登录启动；模型额度的取数（凭据读取、官方用量接口、agy 子进程、cc-switch 只读查询）；会话文件的增量索引与 cc-switch 会话行查询。
+- `Sources/PulseBar`：菜单栏、中文面板、偏好设置、登录启动；模型额度的取数（凭据读取、官方用量接口、agy 子进程、cc-switch 只读查询）；会话文件的增量索引、cc-switch 会话行查询与最近 10 分钟的请求计时查询。
 - `Tests/PulseCoreTests`：计数器回绕、重置、内存口径、真实硬件采样；额度解析与格式化、提醒阈值、对话消耗解析与聚合测试。
 
 GPU 字段参考 [Stats](https://github.com/exelban/stats)，相关 MIT 许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

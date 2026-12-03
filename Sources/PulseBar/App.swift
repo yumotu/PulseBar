@@ -32,6 +32,10 @@ enum PulseBarMain {
             diagnoseConversation(arguments)
             return
         }
+        if arguments.contains("--pace-diagnose") {
+            diagnosePace(arguments)
+            return
+        }
         if let index = arguments.firstIndex(of: "--status-preview"), arguments.indices.contains(index + 1) {
             statusPreview(arguments, path: arguments[index + 1])
             return
@@ -180,14 +184,7 @@ enum PulseBarMain {
             fputs("未知的统计周期「\(name)」，可选：today | week\n", stderr)
             exit(2)
         }
-        var now = Date()
-        if let index = arguments.firstIndex(of: "--at"), arguments.indices.contains(index + 1) {
-            guard let date = ConversationParsing.date(from: arguments[index + 1]) else {
-                fputs("无法解析 --at 时间「\(arguments[index + 1])」，请用 ISO 8601\n", stderr)
-                exit(2)
-            }
-            now = date
-        }
+        let now = moment(in: arguments) ?? Date()
         let report = ConversationClient().fetch(period: period, now: now)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -196,6 +193,41 @@ enum PulseBarMain {
             print(text)
         } else {
             fputs("无法编码消耗数据\n", stderr)
+            exit(2)
+        }
+    }
+
+    /// The `--at` moment a diagnose run stands at; nil means now.
+    private static func moment(in arguments: [String]) -> Date? {
+        guard let index = arguments.firstIndex(of: "--at"), arguments.indices.contains(index + 1) else { return nil }
+        guard let date = ConversationParsing.date(from: arguments[index + 1]) else {
+            fputs("无法解析 --at 时间「\(arguments[index + 1])」，请用 ISO 8601\n", stderr)
+            exit(2)
+        }
+        return date
+    }
+
+    private struct PaceDiagnosis: Codable {
+        var state: String
+        var reason: String?
+        var pace: ConversationPace?
+    }
+
+    private static func diagnosePace(_ arguments: [String]) {
+        let diagnosis: PaceDiagnosis
+        switch ConversationClient().pace(now: moment(in: arguments) ?? Date()) {
+        case .ready(let pace): diagnosis = PaceDiagnosis(state: "ready", reason: nil, pace: pace)
+        case .idle: diagnosis = PaceDiagnosis(state: "idle", reason: nil, pace: nil)
+        case .loading: diagnosis = PaceDiagnosis(state: "loading", reason: nil, pace: nil)
+        case .unavailable(let reason): diagnosis = PaceDiagnosis(state: "unavailable", reason: reason, pace: nil)
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(diagnosis), let text = String(data: data, encoding: .utf8) {
+            print(text)
+        } else {
+            fputs("无法编码速度数据\n", stderr)
             exit(2)
         }
     }

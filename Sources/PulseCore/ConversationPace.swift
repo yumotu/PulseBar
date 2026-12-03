@@ -65,8 +65,9 @@ public enum ConversationPaceState: Sendable, Equatable {
 
 public enum ConversationPaceRule {
     public static func state(for timings: [ConversationTiming],
-                             windowSeconds: Double = ConversationPace.windowSeconds) -> ConversationPaceState {
-        timings.isEmpty ? .idle : .ready(measure(timings, windowSeconds: windowSeconds))
+                             windowSeconds: Double = ConversationPace.windowSeconds,
+                             now: Date = Date()) -> ConversationPaceState {
+        timings.isEmpty ? .idle : .ready(measure(timings, windowSeconds: windowSeconds, now: now))
     }
 
     public static func measure(_ timings: [ConversationTiming],

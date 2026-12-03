@@ -1062,9 +1062,10 @@ private struct ConversationPaceStrip: View {
             }
 
             if pace.models.count >= 2 {
+                let duplicatedNames = duplicateModelNames(in: pace.models)
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(pace.models) { model in
-                        modelLine(model)
+                        modelLine(model, showApp: duplicatedNames.contains(model.model))
                     }
                 }
             }
@@ -1130,23 +1131,32 @@ private struct ConversationPaceStrip: View {
         .accessibilityIdentifier(identifier)
     }
 
-    @ViewBuilder
-    private func modelLine(_ model: ConversationPace.Model) -> some View {
-        let row = HStack(alignment: .firstTextBaseline, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(model.app.title)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
-                Text(model.model)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            .frame(minWidth: 0, alignment: .leading)
+    private func duplicateModelNames(in models: [ConversationPace.Model]) -> Set<String> {
+        var appsByModel: [String: Set<ConversationApp>] = [:]
+        for item in models {
+            appsByModel[item.model, default: []].insert(item.app)
+        }
+        return Set(appsByModel.compactMap { $0.value.count > 1 ? $0.key : nil })
+    }
 
-            Spacer(minLength: 4)
+    @ViewBuilder
+    private func modelLine(_ model: ConversationPace.Model, showApp: Bool) -> some View {
+        let nameText: Text = {
+            let modelText = Text(model.model)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundColor(.primary)
+            guard showApp else { return modelText }
+            return Text("\(model.app.title) ")
+                .font(.system(size: 10.5))
+                .foregroundColor(.secondary) + modelText
+        }()
+
+        let row = HStack(alignment: .firstTextBaseline, spacing: 8) {
+            nameText
+                .lineLimit(2)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
             Text(modelMetricsText(model))
                 .font(.system(size: 10.5))
@@ -1154,6 +1164,7 @@ private struct ConversationPaceStrip: View {
                 .monospacedDigit()
                 .lineLimit(1)
                 .fixedSize()
+                .layoutPriority(1)
         }
         .accessibilityElement(children: .combine)
 
