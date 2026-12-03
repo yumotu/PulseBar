@@ -22,61 +22,14 @@ enum ConversationFixtures {
         "统计自本机会话记录：Claude Code、Codex、Antigravity、dsh；不读取对话内容。",
         "输入为非缓存部分，缓存读取单列；同一会话可能使用多个模型。",
     ]
+    /// How the six days before today share of a week's spend.
+    private static let earlierDays: [Double] = [0.9, 1.1, 1.4, 0.7, 1.2, 1.1]
 
     static func make(_ fixture: ConversationFixture, period: ConversationPeriod, now: Date = Date()) -> ConversationReport {
-        let today = period == .today
         switch fixture {
         case .normal:
-            let week = !today
-            var models: [ConversationModelUsage] = [
-                ConversationModelUsage(app: .claudeCode, model: "GLM-5.4",
-                                       turns: week ? 6501 : 5349,
-                                       inputTokens: week ? 59_947_555 : 48_944_385,
-                                       outputTokens: week ? 13_547_636 : 10_264_120,
-                                       cacheReadTokens: week ? 1_472_263_488 : 1_327_965_824,
-                                       sessions: week ? 16 : 12),
-                ConversationModelUsage(app: .claudeCode, model: "deepseek-flash",
-                                       turns: week ? 1029 : 1011,
-                                       inputTokens: week ? 11_275_359 : 11_063_271,
-                                       outputTokens: 1_556_581,
-                                       cacheReadTokens: 227_306_496,
-                                       sessions: week ? 15 : 6),
-                ConversationModelUsage(app: .codex, model: "gpt-6.1-terra",
-                                       turns: week ? 950 : 183,
-                                       inputTokens: week ? 4_054_571 : 1_527_993,
-                                       outputTokens: week ? 324_098 : 89_719,
-                                       cacheReadTokens: week ? 148_953_344 : 38_119_296,
-                                       sessions: week ? 23 : 6),
-                ConversationModelUsage(app: .antigravity, model: "gemini-4-neon-high",
-                                       turns: week ? 918 : 265,
-                                       inputTokens: week ? 12_938_122 : 3_760_911,
-                                       outputTokens: week ? 2_201_884 : 639_225,
-                                       cacheReadTokens: week ? 158_603_441 : 46_040_318,
-                                       sessions: week ? 18 : 8),
-                ConversationModelUsage(app: .antigravity, model: "gemini-4-hydrogen-medium",
-                                       turns: week ? 294 : 85,
-                                       inputTokens: week ? 6_514_928 : 1_882_715,
-                                       outputTokens: week ? 249_771 : 72_052,
-                                       cacheReadTokens: week ? 42_612_003 : 12_302_461,
-                                       sessions: week ? 6 : 6),
-                ConversationModelUsage(app: .dsh, model: "deepseek-flash",
-                                       turns: week ? 911 : 302,
-                                       inputTokens: week ? 1_034_882 : 341_177,
-                                       outputTokens: week ? 571_339 : 188_924,
-                                       cacheReadTokens: week ? 262_734_110 : 88_106_752,
-                                       sessions: week ? 4 : 2),
-            ]
-            if week {
-                models.append(ConversationModelUsage(app: .codex, model: "gpt-6.2-sol", turns: 4054,
-                                                     inputTokens: 9_119_772, outputTokens: 2_563_621,
-                                                     cacheReadTokens: 939_056_768, sessions: 77))
-            }
-            return ConversationReport(
-                period: period, state: .ready,
-                models: models,
-                sessionCount: week ? 141 : 28,
-                updatedAt: now,
-                footnotes: footnotes)
+            return report(period: period, models: normalModels(week: period == .week), sessions: period == .week ? 141 : 28,
+                          now: now, todayCost: period == .week ? costOfToday(now: now) : nil)
         case .loading:
             return ConversationReport(period: period, state: .loading, footnotes: footnotes)
         case .empty:
@@ -86,33 +39,92 @@ enum ConversationFixtures {
                                       state: .unavailable("未找到可读取的会话记录目录"),
                                       footnotes: footnotes)
         case .partial:
-            return ConversationReport(
-                period: period, state: .ready,
-                models: [
-                    ConversationModelUsage(app: .codex, model: "gpt-6.1-terra", turns: 183,
-                                           inputTokens: 1_527_993, outputTokens: 89_719,
-                                           cacheReadTokens: 38_119_296, sessions: 6),
-                    ConversationModelUsage(app: .dsh, model: "deepseek-flash", turns: 302,
-                                           inputTokens: 341_177, outputTokens: 188_924,
-                                           cacheReadTokens: 88_106_752, sessions: 2),
-                ],
-                sessionCount: 8,
-                updatedAt: now,
-                problems: ["Claude Code 会话记录读取失败：权限不足", "Antigravity 会话记录读取失败：数据库忙"],
-                footnotes: footnotes)
+            return report(period: period, models: [
+                row(.codex, "gpt-6.1-terra", turns: 183, input: 1_527_993, output: 89_719, cache: 38_119_296, sessions: 6),
+                row(.codex, "vendor/Qwen4-Max", turns: 1415, input: 3_680_081, output: 690_867, cache: 464_840_448, sessions: 15),
+                row(.dsh, "deepseek-flash", turns: 302, input: 341_177, output: 188_924, cache: 88_106_752, sessions: 2),
+                row(.claudeCode, "internal-router-v9", turns: 7, input: 240_000, output: 31_000, cache: 0, sessions: 1),
+            ], sessions: 24, now: now, todayCost: period == .week ? 4.2 : nil,
+               problems: ["Claude Code 会话记录读取失败：权限不足", "Antigravity 会话记录读取失败：数据库忙"])
         case .edge:
-            return ConversationReport(
-                period: period, state: .ready,
-                models: [
-                    ConversationModelUsage(app: .claudeCode, model: "unknown", turns: 1,
-                                           inputTokens: 12, outputTokens: 0, cacheReadTokens: 0, sessions: 1),
-                    ConversationModelUsage(app: .codex, model: "gpt-6.2-astra", turns: 48,
-                                           inputTokens: 3, outputTokens: 21_577,
-                                           cacheReadTokens: 4_077_184, sessions: 5),
-                ],
-                sessionCount: 2,
-                updatedAt: now,
-                footnotes: footnotes)
+            return report(period: period, models: [
+                row(.claudeCode, "unknown", turns: 1, input: 12, output: 0, cache: 0, sessions: 1),
+                row(.codex, "gpt-6-luna", turns: 1, input: 12, output: 0, cache: 0, sessions: 1),
+            ], sessions: 2, now: now, todayCost: period == .week ? 0 : nil, sparse: true)
         }
+    }
+
+    /// The day's figures come from a real reading; a week is taken as 6.5 times a day.
+    private static func normalModels(week: Bool) -> [ConversationModelUsage] {
+        func scaled(_ value: Int) -> Int { week ? Int((Double(value) * 6.5).rounded()) : value }
+        var models = [
+            row(.claudeCode, "GLM-5.4", turns: scaled(5349), input: scaled(48_944_385),
+                output: scaled(10_264_120), cache: scaled(1_327_965_824), sessions: week ? 19 : 12),
+            row(.claudeCode, "deepseek-flash", turns: scaled(1011), input: scaled(11_063_271),
+                output: scaled(1_556_581), cache: scaled(227_306_496), sessions: week ? 15 : 6),
+            row(.codex, "gpt-6.1-terra", turns: scaled(183), input: scaled(1_527_993),
+                output: scaled(89_719), cache: scaled(38_119_296), sessions: week ? 23 : 6),
+            row(.antigravity, "gemini-4-neon-high", turns: scaled(265), input: scaled(3_760_911),
+                output: scaled(639_225), cache: scaled(46_040_318), sessions: week ? 18 : 8),
+            row(.antigravity, "gemini-4-hydrogen-medium", turns: scaled(85), input: scaled(1_882_715),
+                output: scaled(72_052), cache: scaled(12_302_461), sessions: week ? 6 : 6),
+            row(.dsh, "deepseek-flash", turns: scaled(302), input: scaled(341_177),
+                output: scaled(188_924), cache: scaled(88_106_752), sessions: week ? 4 : 2),
+        ]
+        if week {
+            models += [
+                row(.codex, "gpt-6.2-sol", turns: 4054, input: 9_119_772, output: 2_563_621,
+                    cache: 939_056_768, sessions: 77),
+                row(.codex, "vendor/Qwen4-Max", turns: 1415, input: 3_680_081, output: 690_867,
+                    cache: 464_840_448, sessions: 15),
+            ]
+        }
+        return models
+    }
+
+    /// Prices a row with the standard official rate, so mock figures follow the real table.
+    private static func row(_ app: ConversationApp, _ model: String, turns: Int?, input: Int,
+                            output: Int, cache: Int, sessions: Int) -> ConversationModelUsage {
+        let usage = ConversationModelUsage(app: app, model: model, turns: turns, inputTokens: input,
+                                           outputTokens: output, cacheReadTokens: cache, sessions: sessions)
+        guard let rate = ModelPricing.rateCard(for: model)?.standard else { return usage }
+        let charge = rate.charge(inputTokens: input, cachedTokens: cache, writtenTokens: 0, outputTokens: output)
+        return ConversationModelUsage(app: app, model: model, turns: turns, inputTokens: input,
+                                      outputTokens: output, cacheReadTokens: cache, sessions: sessions,
+                                      costUSD: charge.priced, pricing: charge.unpricedTokens > 0 ? .partial : .full)
+    }
+
+    private static func costOfToday(now: Date) -> Double {
+        normalModels(week: false).reduce(0) { $0 + ($1.costUSD ?? 0) }
+    }
+
+    /// Assembles a ready report with its cost summary. `todayCost` keeps the week's last day equal
+    /// to the today view; `sparse` leaves most days of a week empty.
+    private static func report(period: ConversationPeriod, models: [ConversationModelUsage], sessions: Int,
+                               now: Date, todayCost: Double? = nil, sparse: Bool = false,
+                               problems: [String] = [], notes: [String] = footnotes) -> ConversationReport {
+        let total = models.reduce(0) { $0 + ($1.costUSD ?? 0) }
+        let calendar = Calendar.current
+        let midnight = calendar.startOfDay(for: now)
+        var days: [ConversationDay] = []
+        if period == .today {
+            days = [ConversationDay(date: midnight, costUSD: total)]
+        } else {
+            let todayFigure = min(total, todayCost ?? 0)
+            let earlier = total - todayFigure
+            let weight = earlierDays.reduce(0, +)
+            for (index, share) in earlierDays.enumerated() {
+                let date = calendar.date(byAdding: .day, value: index - earlierDays.count, to: midnight) ?? midnight
+                // A sparse week keeps only its first day, so zero days can be reviewed.
+                let cost = sparse ? (index == 0 ? earlier : 0) : earlier * share / weight
+                days.append(ConversationDay(date: date, costUSD: cost))
+            }
+            days.append(ConversationDay(date: midnight, costUSD: todayFigure))
+        }
+        let cost = ConversationCost(total: total, days: days,
+                                    partialModels: models.filter { $0.pricing == .partial }.map(\.model),
+                                    unpricedModels: models.filter { $0.pricing == .none }.map(\.model))
+        return ConversationReport(period: period, state: .ready, models: models, sessionCount: sessions,
+                                  updatedAt: now, problems: problems, footnotes: notes, cost: cost)
     }
 }

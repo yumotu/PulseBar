@@ -747,6 +747,13 @@ private struct ConversationSection: View {
     private var stateBody: some View {
         switch report.state {
         case .ready:
+            if let cost = report.cost {
+                costHeader(cost)
+                if report.period == .week {
+                    ConversationDailyChart(days: cost.days)
+                }
+            }
+
             Text("\(QuotaFormat.count(report.sessionCount)) 个会话 · 输入 \(QuotaFormat.tokens(report.totalInput)) · 输出 \(QuotaFormat.tokens(report.totalOutput)) · 缓存读 \(QuotaFormat.tokens(report.totalCacheRead))")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
@@ -756,6 +763,7 @@ private struct ConversationSection: View {
 
             let groups = report.groupedModels
             if !groups.isEmpty {
+                let showCost = report.cost != nil
                 VStack(alignment: .leading, spacing: 11) {
                     ForEach(Array(groups.enumerated()), id: \.element.app) { index, group in
                         if index > 0 {
@@ -768,9 +776,27 @@ private struct ConversationSection: View {
                                 .font(.system(size: 10.5, weight: .medium))
                                 .foregroundStyle(.secondary)
                             ForEach(group.models) { row in
-                                modelRow(row)
+                                modelRow(row, showCost: showCost)
                             }
                         }
+                    }
+                }
+            }
+
+            if let cost = report.cost, !cost.notes.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(cost.notes.enumerated()), id: \.offset) { _, note in
+                        HStack(alignment: .top, spacing: 5) {
+                            Image(systemName: "info.circle")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 1.5)
+                            Text(note)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityElement(children: .combine)
                     }
                 }
             }
@@ -815,7 +841,25 @@ private struct ConversationSection: View {
         }
     }
 
-    private func modelRow(_ row: ConversationModelUsage) -> some View {
+    private func costHeader(_ cost: ConversationCost) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(report.period == .today ? "今日折算费用" : "近 7 天折算费用")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(ConversationFormat.cost(cost.total, atLeast: cost.isPartial))
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .accessibilityIdentifier("conversation.cost.total")
+                Spacer(minLength: 4)
+                Text("按官方 API 标价")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func modelRow(_ row: ConversationModelUsage, showCost: Bool) -> some View {
         let countText: String = {
             if let turns = row.turns {
                 return "会话 \(QuotaFormat.count(row.sessions)) · 轮次 \(QuotaFormat.count(turns))"
@@ -830,26 +874,192 @@ private struct ConversationSection: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 4)
-                Text(countText)
+                if showCost {
+                    modelCostView(row)
+                } else {
+                    Text(countText)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .fixedSize()
+                }
+            }
+            if showCost {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("输入 \(QuotaFormat.tokens(row.inputTokens)) · 输出 \(QuotaFormat.tokens(row.outputTokens)) · 缓存 \(QuotaFormat.tokens(row.cacheReadTokens))")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.9)
+                    Spacer(minLength: 4)
+                    Text(countText)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .fixedSize()
+                }
+            } else {
+                Text("输入 \(QuotaFormat.tokens(row.inputTokens)) · 输出 \(QuotaFormat.tokens(row.outputTokens)) · 缓存 \(QuotaFormat.tokens(row.cacheReadTokens))")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
-                    .fixedSize()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.9)
             }
-            Text("输入 \(QuotaFormat.tokens(row.inputTokens)) · 输出 \(QuotaFormat.tokens(row.outputTokens)) · 缓存 \(QuotaFormat.tokens(row.cacheReadTokens))")
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.9)
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(rowIdentifier(row))
     }
 
+    @ViewBuilder
+    private func modelCostView(_ row: ConversationModelUsage) -> some View {
+        switch row.pricing {
+        case .full:
+            Text(ConversationFormat.cost(row.costUSD ?? 0))
+                .font(.system(size: 11))
+                .foregroundStyle(.primary)
+                .monospacedDigit()
+                .fixedSize()
+        case .partial:
+            Text(ConversationFormat.cost(row.costUSD ?? 0, atLeast: true))
+                .font(.system(size: 11))
+                .foregroundStyle(.primary)
+                .monospacedDigit()
+                .fixedSize()
+                .help("部分 token 没有公开的官方价格，未计入")
+        case .none:
+            Text("未定价")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .fixedSize()
+        }
+    }
+
     private func rowIdentifier(_ row: ConversationModelUsage) -> String {
         let safeModel = row.model.replacingOccurrences(of: " ", with: "-")
         return "conversation.row.\(row.app.rawValue).\(safeModel)"
+    }
+}
+
+private struct ConversationDailyChart: View {
+    let days: [ConversationDay]
+
+    private let plotHeight: CGFloat = 44
+    private let labelHeight: CGFloat = 13
+
+    private var maxCost: Double {
+        days.map(\.costUSD).max() ?? 0
+    }
+
+    private var maxIndex: Int? {
+        guard maxCost > 0 else { return nil }
+        return days.enumerated().max { $0.element.costUSD < $1.element.costUSD }?.offset
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("每日折算")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+
+            if maxCost <= 0 || days.isEmpty {
+                Text("近 7 天没有可折算的费用")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 4)
+            } else if maxCost < 0.005 {
+                Text("近 7 天折算费用不足 $0.01")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 4)
+            } else {
+                let lastIndex = days.count - 1
+                let peakIndex = maxIndex
+                HStack(alignment: .bottom, spacing: 0) {
+                    ForEach(Array(days.enumerated()), id: \.element.id) { index, day in
+                        dayColumn(day: day, index: index, lastIndex: lastIndex, peakIndex: peakIndex)
+                    }
+                }
+            }
+        }
+        .accessibilityIdentifier("conversation.cost.days")
+    }
+
+    private func shouldLabel(index: Int, lastIndex: Int, peakIndex: Int?) -> Bool {
+        guard days[index].costUSD > 0 else { return false }
+        if index == lastIndex { return true }
+        guard let peakIndex, index == peakIndex else { return false }
+        if peakIndex == lastIndex - 1 && days[lastIndex].costUSD > 0 { return false }
+        return true
+    }
+
+    private func dayColumn(day: ConversationDay, index: Int, lastIndex: Int, peakIndex: Int?) -> some View {
+        let isToday = index == lastIndex
+        let costText = ConversationFormat.cost(day.costUSD)
+        let dayLabel = isToday ? "今天" : ConversationFormat.day(day.date)
+        let barHeight: CGFloat = day.costUSD > 0 ? max(1, plotHeight * CGFloat(day.costUSD / maxCost)) : 0
+        let showValue = shouldLabel(index: index, lastIndex: lastIndex, peakIndex: peakIndex)
+
+        return VStack(spacing: 0) {
+            VStack(spacing: 2) {
+                if showValue {
+                    Text(costText)
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                if barHeight > 0 {
+                    TopRoundedBar(cornerRadius: 4)
+                        .fill(Color.primary.opacity(0.45))
+                        .frame(width: 14, height: barHeight)
+                }
+            }
+            .frame(height: plotHeight + labelHeight, alignment: .bottom)
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.12))
+                .frame(height: 0.5)
+
+            Text(dayLabel)
+                .font(.system(size: 9))
+                .foregroundStyle(isToday ? .primary : .secondary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .help("\(dayLabel) · \(costText)")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityDayLabel(day.date))
+        .accessibilityValue(costText)
+    }
+
+    private func accessibilityDayLabel(_ date: Date) -> String {
+        let parts = Calendar.current.dateComponents([.month, .day], from: date)
+        return "\(parts.month ?? 0) 月 \(parts.day ?? 0) 日折算费用"
+    }
+}
+
+private struct TopRoundedBar: Shape {
+    let cornerRadius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let r = min(cornerRadius, rect.width / 2, rect.height)
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
+        path.addQuadCurve(to: CGPoint(x: rect.minX + r, y: rect.minY),
+                          control: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
+        path.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY + r),
+                          control: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.closeSubpath()
+        return path
     }
 }
 
