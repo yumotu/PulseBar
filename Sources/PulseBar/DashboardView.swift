@@ -29,7 +29,7 @@ struct DashboardView: View {
         VStack(spacing: 0) {
             header
             if store.showingSettings {
-                SettingsPanel(store: store, preferences: preferences, allowsSystemChanges: allowsSystemChanges)
+                SettingsPanel(store: store, preferences: preferences, quota: quota, allowsSystemChanges: allowsSystemChanges)
             } else {
                 switch store.page {
                 case .overview:
@@ -395,6 +395,7 @@ struct TrendGraph: View {
 private struct SettingsPanel: View {
     @ObservedObject var store: MonitorStore
     @ObservedObject var preferences: Preferences
+    @ObservedObject var quota: QuotaStore
     var allowsSystemChanges = true
 
     var body: some View {
@@ -447,6 +448,28 @@ private struct SettingsPanel: View {
                     }
                     .controlSize(.small)
                     .disabled(!allowsSystemChanges)
+                    if !allowsSystemChanges {
+                        Text("Demo 中不可用")
+                            .font(.system(size: 10)).foregroundStyle(.secondary)
+                    }
+                }
+                settingsGroup("探测项目") {
+                    Text("启动时和每次打开面板时自动检测本机已安装的工具，只显示用得上的项目。")
+                        .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text("已检测到：" + (quota.toolchain.detectedNames.isEmpty ? "无" : quota.toolchain.detectedNames.joined(separator: " · ")))
+                        .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("probe.detected")
+                    if !quota.toolchain.missingNames.isEmpty {
+                        Text("未检测到：" + quota.toolchain.missingNames.joined(separator: " · "))
+                            .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Button("重新检测") {
+                        guard allowsSystemChanges else { return }
+                        quota.redetect()
+                    }
+                    .controlSize(.small)
+                    .disabled(!allowsSystemChanges)
+                    .accessibilityIdentifier("probe.redetect")
                     if !allowsSystemChanges {
                         Text("Demo 中不可用")
                             .font(.system(size: 10)).foregroundStyle(.secondary)

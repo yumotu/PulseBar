@@ -36,6 +36,10 @@ enum PulseBarMain {
             diagnosePace(arguments)
             return
         }
+        if arguments.contains("--detect") {
+            detectTools()
+            return
+        }
         if let index = arguments.firstIndex(of: "--status-preview"), arguments.indices.contains(index + 1) {
             statusPreview(arguments, path: arguments[index + 1])
             return
@@ -197,6 +201,22 @@ enum PulseBarMain {
         }
     }
 
+    /// Says what was found on this Mac and what the quota page shows for it. The installer runs
+    /// it once the app is in place.
+    private static func detectTools() {
+        let chain = Toolchain.detect()
+        func list(_ names: [String]) -> String { names.isEmpty ? "无" : names.joined(separator: " · ") }
+        let cards = chain.quotaSourceIDs.map { QuotaCatalog.placeholder($0).name }
+        print("""
+        PulseBar 探测结果
+          已检测到：\(list(chain.detectedNames))
+          未检测到：\(list(chain.missingNames))
+          额度卡片：\(list(cards))
+          对话消耗：\(list(chain.conversationApps.map(\.title)))
+          响应速度：\(chain.timingNote)
+        """)
+    }
+
     /// The `--at` moment a diagnose run stands at; nil means now.
     private static func moment(in arguments: [String]) -> Date? {
         guard let index = arguments.firstIndex(of: "--at"), arguments.indices.contains(index + 1) else { return nil }
@@ -258,11 +278,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private lazy var store = MonitorStore(preferences: preferences)
     private lazy var alerts = QuotaAlertCenter(enabled: preferences.quotaAlerts)
     private lazy var quota: QuotaStore = {
-        if let fixture = Self.fixtureArgument(in: CommandLine.arguments) { return QuotaStore(fixture: fixture) }
+        if let fixture = Self.fixtureArgument(in: CommandLine.arguments) {
+            return QuotaStore(fixture: fixture, toolchain: Self.environment(in: CommandLine.arguments).toolchain)
+        }
         return QuotaStore()
     }()
     private lazy var conversation: ConversationStore = {
-        if Self.fixtureArgument(in: CommandLine.arguments) != nil { return ConversationStore(fixture: .normal) }
+        if Self.fixtureArgument(in: CommandLine.arguments) != nil {
+            return ConversationStore(fixture: .normal, toolchain: Self.environment(in: CommandLine.arguments).toolchain)
+        }
         return ConversationStore(period: Self.consumptionPeriod(in: CommandLine.arguments))
     }()
     private var statusItem: NSStatusItem?
@@ -274,16 +298,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if let path = Self.demoPreviewPath(in: args) {
             let fixture = Self.fixtureArgument(in: args) ?? .normal
             let consumption = Self.consumptionFixture(in: args)
+            let environment = Self.environment(in: args)
             let dark = args.contains("--dark")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                QuotaDemo.renderPreview(fixture: fixture, consumption: consumption, dark: dark, path: path)
+                QuotaDemo.renderPreview(fixture: fixture, consumption: consumption, environment: environment,
+                                        dark: dark, path: path)
             }
             return
         }
         if args.contains("--quota-demo") {
             let fixture = Self.fixtureArgument(in: args) ?? .normal
             QuotaDemo.open(fixture: fixture, consumption: Self.consumptionFixture(in: args),
-                           dark: args.contains("--dark"))
+                           environment: Self.environment(in: args), dark: args.contains("--dark"))
             return
         }
 
@@ -302,7 +328,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             guard path != "--dark" else { Self.usage("--quota-preview <fixture> <path> [--dark]") }
             render = {
                 QuotaPreview.render(fixture: fixture, consumption: consumption, period: period,
-                                    height: height, dark: dark, path: path)
+                                    height: height, toolchain: Self.environment(in: args).toolchain,
+                                    dark: dark, path: path)
             }
         } else if let index = args.firstIndex(of: "--preview"), args.indices.contains(index + 1) {
             let path = args[index + 1]
@@ -399,6 +426,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             usage("未知的消耗场景「\(name)」，可选：\(names)")
         }
         return fixture
+    }
+
+    /// The machine the demo stands for; the real one unless `--environment` names another.
+    private static func environment(in args: [String]) -> DemoEnvironment {
+        guard let index = args.firstIndex(of: "--environment"), args.indices.contains(index + 1) else { return .complete }
+        return DemoEnvironment(rawValue: args[index + 1]) ?? .complete
     }
 
     private static func consumptionPeriod(in args: [String]) -> ConversationPeriod {

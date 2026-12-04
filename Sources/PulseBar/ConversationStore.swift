@@ -15,21 +15,26 @@ final class ConversationStore: ObservableObject {
     private let queue = DispatchQueue(label: "local.pulsebar.conversation", qos: .utility)
     private var fixture: ConversationFixture?
     private var period: ConversationPeriod
+    /// The machine a fixture run stands for; live runs read every record they find.
+    private var toolchain: Toolchain
     private var generation = 0
     private var lastAttempt: Date?
 
     init(period: ConversationPeriod = .today) {
         fixture = nil
         self.period = period
+        toolchain = .complete
         report = ConversationReport(period: period, state: .loading)
         pace = .loading
     }
 
-    init(fixture: ConversationFixture, period: ConversationPeriod = .today, now: Date = Date()) {
+    init(fixture: ConversationFixture, period: ConversationPeriod = .today, now: Date = Date(),
+         toolchain: Toolchain = .complete) {
         self.fixture = fixture
         self.period = period
-        report = ConversationFixtures.make(fixture, period: period, now: now)
-        pace = ConversationFixtures.pace(fixture, now: now)
+        self.toolchain = toolchain
+        report = ConversationFixtures.make(fixture, period: period, now: now, toolchain: toolchain)
+        pace = ConversationFixtures.pace(fixture, now: now, toolchain: toolchain)
     }
 
     // MARK: - Live
@@ -56,7 +61,7 @@ final class ConversationStore: ObservableObject {
 
     func refresh() {
         if let fixture {
-            report = ConversationFixtures.make(fixture, period: period)
+            report = ConversationFixtures.make(fixture, period: period, toolchain: toolchain)
             return
         }
         generation += 1
@@ -100,7 +105,7 @@ final class ConversationStore: ObservableObject {
         guard period != self.period else { return }
         self.period = period
         if let fixture {
-            report = ConversationFixtures.make(fixture, period: period)
+            report = ConversationFixtures.make(fixture, period: period, toolchain: toolchain)
             return
         }
         report = ConversationReport(period: period, state: .loading)
@@ -109,9 +114,12 @@ final class ConversationStore: ObservableObject {
 
     // MARK: - Fixtures
 
-    func load(_ fixture: ConversationFixture) {
+    /// Shows the fixture as the machine with these tools would; the fixture run keeps them from here on.
+    func load(_ fixture: ConversationFixture, toolchain: Toolchain = .complete) {
         self.fixture = fixture
-        report = ConversationFixtures.make(fixture, period: period)
-        pace = ConversationFixtures.pace(fixture)
+        self.toolchain = toolchain
+        let now = Date()
+        report = ConversationFixtures.make(fixture, period: period, now: now, toolchain: toolchain)
+        pace = ConversationFixtures.pace(fixture, now: now, toolchain: toolchain)
     }
 }

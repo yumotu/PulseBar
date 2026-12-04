@@ -25,7 +25,22 @@ enum ConversationFixtures {
     /// How the six days before today share of a week's spend.
     private static let earlierDays: [Double] = [0.9, 1.1, 1.4, 0.7, 1.2, 1.1]
 
-    static func make(_ fixture: ConversationFixture, period: ConversationPeriod, now: Date = Date()) -> ConversationReport {
+    /// The figures as the machine the demo stands for shows them: only installed applications count.
+    static func make(_ fixture: ConversationFixture, period: ConversationPeriod, now: Date = Date(),
+                     toolchain: Toolchain = .complete) -> ConversationReport {
+        let report = full(fixture, period: period, now: now)
+        let apps = toolchain.conversationApps
+        guard report.state == .ready || report.state == .empty else { return report }
+        guard !apps.isEmpty else {
+            return ConversationReport(period: period, state: .unavailable("未检测到可读取会话记录的工具。"))
+        }
+        var limited = limit(report, to: apps)
+        limited.footnotes = report.state == .empty ? [ConversationAggregator.footnotes(for: apps)[0]]
+            : ConversationAggregator.footnotes(for: apps)
+        return limited
+    }
+
+    private static func full(_ fixture: ConversationFixture, period: ConversationPeriod, now: Date) -> ConversationReport {
         switch fixture {
         case .normal:
             return report(period: period, models: normalModels(week: period == .week), sessions: period == .week ? 141 : 28,
@@ -82,8 +97,53 @@ enum ConversationFixtures {
         return models
     }
 
-    /// A recent ten-minute window that tells the same story as the fixture's day or week.
-    static func pace(_ fixture: ConversationFixture, now: Date = Date()) -> ConversationPaceState {
+    /// Keeps the rows of the installed applications and scales the totals to what is left.
+    private static func limit(_ report: ConversationReport, to apps: [ConversationApp]) -> ConversationReport {
+        let models = report.models.filter { apps.contains($0.app) }
+        guard models.count != report.models.count else { return report }
+        var limited = report
+        limited.models = models
+        let share = report.models.isEmpty ? 0 : Double(models.count) / Double(report.models.count)
+        limited.sessionCount = Int((Double(report.sessionCount) * share).rounded())
+        limited.cost = report.cost.map { cost in
+            let total = models.reduce(0) { $0 + ($1.costUSD ?? 0) }
+            let factor = cost.total > 0 ? total / cost.total : 0
+            return ConversationCost(total: total, days: cost.days.map { ConversationDay(date: $0.date, costUSD: $0.costUSD * factor) },
+                                    partialModels: models.filter { $0.pricing == .partial }.map(\.model),
+                                    unpricedModels: models.filter { $0.pricing == .none }.map(\.model))
+        }
+        if models.isEmpty { limited.state = .empty }
+        return limited
+    }
+
+    /// A recent ten-minute window that tells the same story as the fixture's day or week. Without
+    /// cc-switch only Antigravity and dsh time a whole request, Codex times a turn up to its first
+    /// token, and Claude Code keeps no timing at all.
+    static func pace(_ fixture: ConversationFixture, now: Date = Date(),
+                     toolchain: Toolchain = .complete) -> ConversationPaceState {
+        switch toolchain.timing {
+        case .gateway:
+            return pace(fixture, now: now)
+        case .none:
+            return fixture == .loading ? .loading
+                : .unavailable("没有可读取计时的来源；安装 cc-switch 后可以读取全部请求的计时。")
+        case .local(let timedApps):
+            guard let timings = timings(fixture, now: now) else { return pace(fixture, now: now) }
+            let installed = Set(toolchain.conversationApps)
+            return ConversationPaceRule.state(for: timings.compactMap { timing in
+                guard installed.contains(timing.app) else { return nil }
+                guard timedApps.contains(timing.app) else {
+                    return ConversationTiming(app: timing.app, model: timing.model, at: timing.at, outputTokens: timing.outputTokens)
+                }
+                // A turn's first token is all Codex records, so its decoding stays unmeasured.
+                let first = timing.firstTokenMs
+                return ConversationTiming(app: timing.app, model: timing.model, at: timing.at, outputTokens: timing.outputTokens,
+                                          firstTokenMs: first, totalMs: timing.app == .codex ? first : timing.totalMs)
+            }, now: now, source: .local(timedApps))
+        }
+    }
+
+    private static func timings(_ fixture: ConversationFixture, now: Date) -> [ConversationTiming]? {
         func timed(_ app: ConversationApp, _ model: String, output: Int, first: Int, tokensPerSecond: Double,
                    minutesAgo: Double) -> ConversationTiming {
             ConversationTiming(app: app, model: model, at: now.addingTimeInterval(-minutesAgo * 60),
@@ -112,7 +172,7 @@ enum ConversationFixtures {
                 timings.append(timed(.antigravity, "gemini-4-neon-high", output: 1_200 + (index % 5) * 200,
                                      first: 1_200 + (index % 3) * 300, tokensPerSecond: 95, minutesAgo: Double(index) * 1.6 + 0.3))
             }
-            return .ready(ConversationPaceRule.measure(timings, now: now))
+            return timings
         case .partial:
             var timings = (0..<14).map { untimed(.claudeCode, "GLM-5.4", output: 20 + ($0 % 5) * 9, minutesAgo: Double($0) * 0.66 + 0.3) }
             timings += [
@@ -121,13 +181,24 @@ enum ConversationFixtures {
                 timed(.claudeCode, "GLM-5.4", output: 1_960, first: 13_900, tokensPerSecond: 109, minutesAgo: 6.1),
                 timed(.claudeCode, "GLM-5.4", output: 3_100, first: 14_200, tokensPerSecond: 111, minutesAgo: 8.8),
             ]
-            return .ready(ConversationPaceRule.measure(timings, now: now))
+            return timings
         case .edge:
-            return .ready(ConversationPaceRule.measure([
+            return [
                 timed(.codex, "gpt-6-luna", output: 1, first: 860, tokensPerSecond: 100, minutesAgo: 2),
                 ConversationTiming(app: .codex, model: "gpt-6-luna", at: now.addingTimeInterval(-5 * 60),
                                    outputTokens: 400, firstTokenMs: 2_000, totalMs: 2_000),
-            ], now: now))
+            ]
+        case .empty, .unavailable, .loading:
+            return nil
+        }
+    }
+
+    /// The window as the gateway timed it.
+    private static func pace(_ fixture: ConversationFixture, now: Date) -> ConversationPaceState {
+        switch fixture {
+        case .normal, .partial, .edge:
+            guard let timings = timings(fixture, now: now) else { return .idle }
+            return .ready(ConversationPaceRule.measure(timings, now: now))
         case .empty:
             return .idle
         case .unavailable:

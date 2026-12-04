@@ -19,5 +19,6 @@ fi
 mkdir -p "$HOME/Applications"
 ditto "$APP_DIR" "$DEST_DIR"
 codesign --verify --deep --strict "$DEST_DIR"
+"$DEST_DIR/Contents/MacOS/PulseBar" --detect
 open "$DEST_DIR"
 printf 'Installed %s\n' "$DEST_DIR"

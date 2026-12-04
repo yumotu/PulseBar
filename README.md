@@ -146,9 +146,13 @@ dist/PulseBar.app/Contents/MacOS/PulseBar --conversation-diagnose --period week 
 dist/PulseBar.app/Contents/MacOS/PulseBar --pace-diagnose
 bash Scripts/quota-preview.sh
 dist/PulseBar.app/Contents/MacOS/PulseBar --quota-demo
+dist/PulseBar.app/Contents/MacOS/PulseBar --quota-demo --environment withoutCcSwitch
+dist/PulseBar.app/Contents/MacOS/PulseBar --detect
 ```
 
 `--pace-diagnose` 读取网关最近 10 分钟的请求计时并输出 JSON（可加 `--at` 指定窗口结束时刻）。`quota-preview.sh` 用假数据渲染额度页的每个状态；`--quota-demo` 打开用假数据驱动的交互式面板，可在正常、空、加载、离线、失败、登录过期、边界等场景间切换。`--quota-alerts-check` 对一组假数据跑两遍提醒规则并输出 JSON：第一遍是应当发出的提醒，第二遍应为空，用于确认同一数值不会重复提醒；它不发送通知、不写入已提醒记录。
+
+`--detect` 探测本机安装了哪些工具（Claude Code、Codex、Antigravity、dsh、cc-switch）并输出额度页保留的项目，`Scripts/install.sh` 安装结束时也会运行一次。预览与 Demo 可加 `--environment <complete|withoutCcSwitch|withoutCodex|claudeCodeOnly|bare>`，按另一台机器的安装情况查看保留的项目。
 
 ## 代码
 

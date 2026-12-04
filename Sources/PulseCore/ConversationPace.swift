@@ -53,6 +53,25 @@ public struct ConversationPace: Sendable, Codable, Equatable {
     /// The right edge of the window.
     public var updatedAt: Date
     public var models: [Model]
+    /// Who timed the requests.
+    public var source: ConversationTimingSource
+
+    /// The line shown under the figures that says where the timing comes from.
+    public var sourceNote: String {
+        switch source {
+        case .gateway:
+            return "计时取自 cc-switch 转发的请求。"
+        case .local(let apps):
+            return "计时取自 \(apps.map(\.title).joined(separator: "、")) 的本地记录。"
+        }
+    }
+}
+
+/// A gateway times every request it forwards; without one, only the applications that keep a
+/// timing of their own can say how fast their models answered.
+public enum ConversationTimingSource: Sendable, Equatable, Codable {
+    case gateway
+    case local([ConversationApp])
 }
 
 public enum ConversationPaceState: Sendable, Equatable {
@@ -66,13 +85,13 @@ public enum ConversationPaceState: Sendable, Equatable {
 public enum ConversationPaceRule {
     public static func state(for timings: [ConversationTiming],
                              windowSeconds: Double = ConversationPace.windowSeconds,
-                             now: Date = Date()) -> ConversationPaceState {
-        timings.isEmpty ? .idle : .ready(measure(timings, windowSeconds: windowSeconds, now: now))
+                             now: Date = Date(), source: ConversationTimingSource = .gateway) -> ConversationPaceState {
+        timings.isEmpty ? .idle : .ready(measure(timings, windowSeconds: windowSeconds, now: now, source: source))
     }
 
     public static func measure(_ timings: [ConversationTiming],
                                windowSeconds: Double = ConversationPace.windowSeconds,
-                               now: Date = Date()) -> ConversationPace {
+                               now: Date = Date(), source: ConversationTimingSource = .gateway) -> ConversationPace {
         struct Group {
             var requests = 0
             var timed = 0
@@ -122,7 +141,7 @@ public enum ConversationPaceRule {
                                 outputTokensPerMinute: Double(output) * 60 / windowSeconds,
                                 firstTokenMs: median(firstTokens),
                                 tokensPerSecond: decodeMs > 0 ? Double(decoded) * 1_000 / Double(decodeMs) : nil,
-                                updatedAt: now, models: models)
+                                updatedAt: now, models: models, source: source)
     }
 
     private static func median(_ values: [Int]) -> Int? {

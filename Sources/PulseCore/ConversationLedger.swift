@@ -27,10 +27,14 @@ public struct ConversationRecord: Codable, Sendable, Equatable {
 }
 
 public enum ConversationAggregator {
-    public static let defaultFootnotes = [
-        "统计自本机会话记录：Claude Code、Codex、Antigravity、dsh；不读取对话内容。",
-        "输入为非缓存部分，缓存读取单列；同一会话可能使用多个模型。",
-    ]
+    public static let defaultFootnotes = footnotes(for: [.claudeCode, .codex, .antigravity, .dsh])
+
+    /// The notes under the figures; the first names the applications whose records are counted.
+    public static func footnotes(for apps: [ConversationApp]) -> [String] {
+        let names = apps.map(\.title).joined(separator: "、")
+        return ["统计自本机会话记录：\(names)；不读取对话内容。",
+                "输入为非缓存部分，缓存读取单列；同一会话可能使用多个模型。"]
+    }
 
     /// The window is the current calendar day, or that day plus the six before it.
     public static func start(of period: ConversationPeriod, now: Date, calendar: Calendar = .current) -> Date {

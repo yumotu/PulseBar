@@ -15,7 +15,7 @@ struct QuotaView: View {
                     .padding(.top, 8)
                     .padding(.bottom, 8)
 
-                if quota.sources.isEmpty {
+                if quota.sources.isEmpty && !conversationHasContent {
                     emptyState
                         .padding(.horizontal, 18)
                         .padding(.bottom, 14)
@@ -41,6 +41,13 @@ struct QuotaView: View {
     }
 
     // MARK: - Ordering & Summaries
+
+    /// The conversation section is worth showing on its own unless it can only say nothing was found.
+    private var conversationHasContent: Bool {
+        guard let conversation else { return false }
+        if case .unavailable = conversation.report.state { return false }
+        return true
+    }
 
     private var orderedSources: [QuotaSource] {
         var configured: [QuotaSource] = []
@@ -143,10 +150,10 @@ struct QuotaView: View {
             Image(systemName: "gauge.medium")
                 .font(.system(size: 26, weight: .regular))
                 .foregroundStyle(.secondary)
-            Text("未检测到可读取额度的来源")
+            Text("未检测到可读取额度的工具")
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(.primary)
-            Text(verbatim: "可读取：Codex 登录（~/.codex/auth.json）· Antigravity 命令行（agy）· cc-switch 配置（~/.cc-switch/cc-switch.db）")
+            Text(verbatim: "可读取 Codex（~/.codex）、Antigravity（agy 命令或 Antigravity.app）和 cc-switch（~/.cc-switch）的额度；对话消耗另支持 Claude Code 与 dsh。安装后重新打开面板即可识别。")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -1070,7 +1077,7 @@ private struct ConversationPaceStrip: View {
                 }
             }
 
-            Text("计时取自 cc-switch 转发的请求。")
+            Text(pace.sourceNote)
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

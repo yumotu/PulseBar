@@ -64,7 +64,7 @@ struct QuotaClient {
 
     func antigravity() -> QuotaSource {
         let now = Date()
-        guard let executable = Self.findExecutable("agy") else {
+        guard let executable = Executable.find("agy") else {
             return QuotaCatalog.placeholder("antigravity", state: .unconfigured("未找到 agy 命令行"))
         }
         try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
@@ -303,17 +303,6 @@ struct QuotaClient {
 
     private final class ResultBox: @unchecked Sendable {
         var result: Result<Data, Error> = .failure(URLError(.unknown))
-    }
-
-    private static func findExecutable(_ name: String) -> String? {
-        let candidates = [NSString(string: "~/.local/bin/\(name)").expandingTildeInPath,
-                          "/opt/homebrew/bin/\(name)", "/usr/local/bin/\(name)"]
-        for path in candidates where FileManager.default.isExecutableFile(atPath: path) { return path }
-        for directory in (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":") {
-            let path = String(directory) + "/" + name
-            if FileManager.default.isExecutableFile(atPath: path) { return path }
-        }
-        return nil
     }
 
     private static func jwtExpiry(_ token: String) -> Date? {

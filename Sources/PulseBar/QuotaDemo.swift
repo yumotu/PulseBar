@@ -1,5 +1,30 @@
 import AppKit
 import SwiftUI
+import PulseCore
+
+/// The machines the demo can stand for. The quota page keeps only what the installed tools provide.
+enum DemoEnvironment: String, CaseIterable, Identifiable {
+    case complete, withoutCcSwitch, withoutCodex, claudeCodeOnly, bare
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .complete: return "全部安装"
+        case .withoutCcSwitch: return "无 cc-switch"
+        case .withoutCodex: return "无 Codex"
+        case .claudeCodeOnly: return "仅 Claude Code"
+        case .bare: return "都没有"
+        }
+    }
+    var toolchain: Toolchain {
+        switch self {
+        case .complete: return .complete
+        case .withoutCcSwitch: return Toolchain(claudeCode: true, codex: true, antigravity: true, dsh: true)
+        case .withoutCodex: return Toolchain(claudeCode: true, antigravity: true, dsh: true, ccSwitch: true)
+        case .claudeCodeOnly: return Toolchain(claudeCode: true)
+        case .bare: return Toolchain()
+        }
+    }
+}
 
 /// Holds the demo's model instances without publishing changes, so hardware samples
 /// only re-render the hosted DashboardView and never invalidate QuotaDemoView's control bar.
@@ -9,31 +34,34 @@ private final class DemoSession: ObservableObject {
     let quota: QuotaStore
     let conversation: ConversationStore
 
-    init(fixture: QuotaFixture, consumption: ConversationFixture) {
+    init(fixture: QuotaFixture, consumption: ConversationFixture, environment: DemoEnvironment) {
         let demoDefaults = UserDefaults(suiteName: "local.pulsebar.demo") ?? .standard
         let prefs = Preferences(defaults: demoDefaults)
         let monitor = MonitorStore(preferences: prefs)
         monitor.page = .quota
         self.preferences = prefs
         self.store = monitor
-        self.quota = QuotaStore(fixture: fixture)
-        self.conversation = ConversationStore(fixture: consumption)
+        self.quota = QuotaStore(fixture: fixture, toolchain: environment.toolchain)
+        self.conversation = ConversationStore(fixture: consumption, toolchain: environment.toolchain)
     }
 }
 
 struct QuotaDemoView: View {
-    static let size = NSSize(width: 484, height: 786)
+    static let size = NSSize(width: 560, height: 786)
 
     @State private var fixture: QuotaFixture
     @State private var consumption: ConversationFixture
+    @State private var environment: DemoEnvironment
     @State private var dark: Bool
     @StateObject private var session: DemoSession
 
-    init(fixture: QuotaFixture = .normal, consumption: ConversationFixture = .normal, dark: Bool = false) {
+    init(fixture: QuotaFixture = .normal, consumption: ConversationFixture = .normal,
+         environment: DemoEnvironment = .complete, dark: Bool = false) {
         _fixture = State(initialValue: fixture)
         _consumption = State(initialValue: consumption)
+        _environment = State(initialValue: environment)
         _dark = State(initialValue: dark)
-        _session = StateObject(wrappedValue: DemoSession(fixture: fixture, consumption: consumption))
+        _session = StateObject(wrappedValue: DemoSession(fixture: fixture, consumption: consumption, environment: environment))
     }
 
     var body: some View {
@@ -78,7 +106,19 @@ struct QuotaDemoView: View {
             .controlSize(.small)
             .frame(width: 124)
             .onChange(of: consumption) { newConsumption in
-                session.conversation.load(newConsumption)
+                session.conversation.load(newConsumption, toolchain: environment.toolchain)
+            }
+            Picker("环境", selection: $environment) {
+                ForEach(DemoEnvironment.allCases) { item in
+                    Text(item.title).tag(item)
+                }
+            }
+            .pickerStyle(.menu)
+            .controlSize(.small)
+            .frame(width: 150)
+            .onChange(of: environment) { newEnvironment in
+                session.quota.load(newEnvironment.toolchain)
+                session.conversation.load(consumption, toolchain: newEnvironment.toolchain)
             }
             Spacer()
             Toggle("深色", isOn: $dark)
@@ -136,8 +176,10 @@ enum QuotaDemo {
     private static var window: NSWindow?
     private static var delegate: WindowDelegate?
 
-    static func open(fixture: QuotaFixture, consumption: ConversationFixture = .normal, dark: Bool) {
-        let hosting = NSHostingView(rootView: QuotaDemoView(fixture: fixture, consumption: consumption, dark: dark))
+    static func open(fixture: QuotaFixture, consumption: ConversationFixture = .normal,
+                     environment: DemoEnvironment = .complete, dark: Bool) {
+        let hosting = NSHostingView(rootView: QuotaDemoView(fixture: fixture, consumption: consumption,
+                                                             environment: environment, dark: dark))
         hosting.frame = NSRect(origin: .zero, size: QuotaDemoView.size)
         let window = NSWindow(
             contentRect: hosting.frame,
@@ -158,8 +200,8 @@ enum QuotaDemo {
     }
 
     static func renderPreview(fixture: QuotaFixture, consumption: ConversationFixture = .normal,
-                              dark: Bool, path: String) {
-        PanelSnapshot.write(QuotaDemoView(fixture: fixture, consumption: consumption, dark: dark),
+                              environment: DemoEnvironment = .complete, dark: Bool, path: String) {
+        PanelSnapshot.write(QuotaDemoView(fixture: fixture, consumption: consumption, environment: environment, dark: dark),
                             size: QuotaDemoView.size, dark: dark, to: path)
     }
 

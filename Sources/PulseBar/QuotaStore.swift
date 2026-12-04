@@ -6,6 +6,8 @@ import PulseCore
 final class QuotaStore: ObservableObject {
     @Published private(set) var sources: [QuotaSource]
     @Published private(set) var refreshing = false
+    /// The tools found on this Mac; a fixture run holds the machine its demo stands for.
+    @Published private(set) var toolchain: Toolchain
     let refreshNote: String
 
     private let client = QuotaClient()
@@ -26,13 +28,15 @@ final class QuotaStore: ObservableObject {
 
     init() {
         fixture = nil
+        toolchain = Toolchain.detect()
         sources = QuotaCatalog.order.map { QuotaCatalog.placeholder($0) }
         refreshNote = "每 5 分钟自动刷新 · 反重力 30 分钟"
     }
 
-    init(fixture: QuotaFixture, now: Date = Date()) {
+    init(fixture: QuotaFixture, toolchain: Toolchain = .complete, now: Date = Date()) {
         self.fixture = fixture
-        sources = QuotaFixtures.make(fixture, now: now)
+        self.toolchain = toolchain
+        sources = QuotaFixtures.make(fixture, now: now).filter { toolchain.quotaSourceIDs.contains($0.id) }
         refreshNote = "每 5 分钟自动刷新"
     }
 
@@ -149,7 +153,28 @@ final class QuotaStore: ObservableObject {
         generation += 1
         refreshing = false
         self.fixture = fixture
-        sources = QuotaFixtures.make(fixture, now: now)
+        sources = QuotaFixtures.make(fixture, now: now).filter { toolchain.quotaSourceIDs.contains($0.id) }
+    }
+
+    /// Looks again for the tools on this Mac; a card appears or leaves with its tool.
+    func redetect() {
+        guard fixture == nil else { return }
+        let chain = Toolchain.detect()
+        guard chain != toolchain else { return }
+        toolchain = chain
+        let ids = chain.quotaSourceIDs
+        var kept = sources.filter { ids.contains($0.id) }
+        for id in ids where !kept.contains(where: { $0.id == id }) { kept.append(QuotaCatalog.placeholder(id)) }
+        sources = kept
+        lastAttempt = lastAttempt.filter { ids.contains($0.key) }
+        refreshIfStale(fastAfter: 20, slowAfter: 60)
+    }
+
+    /// Moves the demo to a machine with another set of installed tools.
+    func load(_ toolchain: Toolchain, now: Date = Date()) {
+        guard let fixture else { return }
+        self.toolchain = toolchain
+        sources = QuotaFixtures.make(fixture, now: now).filter { toolchain.quotaSourceIDs.contains($0.id) }
     }
 
     private func refreshFixture() {
@@ -158,7 +183,7 @@ final class QuotaStore: ObservableObject {
         let started = generation
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             guard let self, self.generation == started else { return }
-            self.sources = QuotaFixtures.make(fixture, now: Date())
+            self.sources = QuotaFixtures.make(fixture, now: Date()).filter { self.toolchain.quotaSourceIDs.contains($0.id) }
             self.refreshing = false
         }
     }
