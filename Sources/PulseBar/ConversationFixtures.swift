@@ -118,29 +118,34 @@ enum ConversationFixtures {
 
     /// A recent ten-minute window that tells the same story as the fixture's day or week. Without
     /// cc-switch only Antigravity and dsh time a whole request, Codex times a turn up to its first
-    /// token, and Claude Code keeps no timing at all.
+    /// token, and Claude Code keeps no timing at all, so its output only counts towards the speed.
     static func pace(_ fixture: ConversationFixture, now: Date = Date(),
                      toolchain: Toolchain = .complete) -> ConversationPaceState {
+        let timedApps: [ConversationApp]
         switch toolchain.timing {
         case .gateway:
             return pace(fixture, now: now)
-        case .none:
-            return fixture == .loading ? .loading
-                : .unavailable("没有可读取计时的来源；安装 cc-switch 后可以读取全部请求的计时。")
-        case .local(let timedApps):
-            guard let timings = timings(fixture, now: now) else { return pace(fixture, now: now) }
-            let installed = Set(toolchain.conversationApps)
-            return ConversationPaceRule.state(for: timings.compactMap { timing in
-                guard installed.contains(timing.app) else { return nil }
-                guard timedApps.contains(timing.app) else {
-                    return ConversationTiming(app: timing.app, model: timing.model, at: timing.at, outputTokens: timing.outputTokens)
-                }
-                // A turn's first token is all Codex records, so its decoding stays unmeasured.
-                let first = timing.firstTokenMs
-                return ConversationTiming(app: timing.app, model: timing.model, at: timing.at, outputTokens: timing.outputTokens,
-                                          firstTokenMs: first, totalMs: timing.app == .codex ? first : timing.totalMs)
-            }, now: now, source: .local(timedApps))
+        case .local(let apps): timedApps = apps
+        case .none: timedApps = []
         }
+        guard let timings = timings(fixture, now: now) else {
+            switch fixture {
+            case .loading: return .loading
+            case .unavailable: return .unavailable("会话记录读取失败，速度无法统计。")
+            case .normal, .empty, .partial, .edge: return .idle
+            }
+        }
+        let installed = Set(toolchain.conversationApps)
+        return ConversationPaceRule.state(for: timings.compactMap { timing in
+            guard installed.contains(timing.app) else { return nil }
+            guard timedApps.contains(timing.app) else {
+                return ConversationTiming(app: timing.app, model: timing.model, at: timing.at, outputTokens: timing.outputTokens)
+            }
+            // A turn's first token is all Codex records keep, so its decoding stays unmeasured.
+            let first = timing.firstTokenMs
+            return ConversationTiming(app: timing.app, model: timing.model, at: timing.at, outputTokens: timing.outputTokens,
+                                      firstTokenMs: first, totalMs: timing.app == .codex ? first : timing.totalMs)
+        }, now: now, source: .local(timedApps))
     }
 
     private static func timings(_ fixture: ConversationFixture, now: Date) -> [ConversationTiming]? {

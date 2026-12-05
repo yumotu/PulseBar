@@ -36,6 +36,10 @@ enum PulseBarMain {
             diagnosePace(arguments)
             return
         }
+        if arguments.contains("--local-records-check") {
+            checkLocalRecords()
+            return
+        }
         if arguments.contains("--detect") {
             detectTools()
             return
@@ -189,7 +193,7 @@ enum PulseBarMain {
             exit(2)
         }
         let now = moment(in: arguments) ?? Date()
-        let report = ConversationClient().fetch(period: period, now: now)
+        let report = ConversationClient().fetch(period: period, now: now, toolchain: toolchain(in: arguments))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
@@ -217,6 +221,24 @@ enum PulseBarMain {
         """)
     }
 
+    /// Says how closely the applications' own records match the log cc-switch keeps of the same
+    /// requests, so the reading without cc-switch can be told apart from a wrong one.
+    private static func checkLocalRecords() {
+        print("本地记录与 cc-switch 日志对照（近 7 天，按会话和秒配对）")
+        for (app, check) in ConversationClient().localRecordsCheck() {
+            print("  \(app.title)：本地 \(check.local) 条，模型与 token 一致 \(check.paired) 条，数值不同 \(check.differing) 条，"
+                  + "仅本地 \(check.onlyLocal) 条，仅日志 \(check.onlyGateway) 条")
+            print("    计时相差超过 \(ConversationClient.timingToleranceMs) 毫秒或一侧缺失：\(check.timingOff) 条"
+                  + (check.timingOff > 0 ? "，最大相差 \(check.largestTimingGapMs) 毫秒" : ""))
+        }
+    }
+
+    /// The tools a run stands for. `--local-records` leaves cc-switch out, so the applications'
+    /// own records are read the way they would be on a Mac without it.
+    private static func toolchain(in arguments: [String]) -> Toolchain {
+        Toolchain.detect(ignoringGateway: arguments.contains("--local-records"))
+    }
+
     /// The `--at` moment a diagnose run stands at; nil means now.
     private static func moment(in arguments: [String]) -> Date? {
         guard let index = arguments.firstIndex(of: "--at"), arguments.indices.contains(index + 1) else { return nil }
@@ -235,7 +257,9 @@ enum PulseBarMain {
 
     private static func diagnosePace(_ arguments: [String]) {
         let diagnosis: PaceDiagnosis
-        switch ConversationClient().pace(now: moment(in: arguments) ?? Date()) {
+        let chain = toolchain(in: arguments)
+        let result = ConversationClient().pace(now: moment(in: arguments) ?? Date(), toolchain: chain)
+        switch result {
         case .ready(let pace): diagnosis = PaceDiagnosis(state: "ready", reason: nil, pace: pace)
         case .idle: diagnosis = PaceDiagnosis(state: "idle", reason: nil, pace: nil)
         case .loading: diagnosis = PaceDiagnosis(state: "loading", reason: nil, pace: nil)
@@ -281,13 +305,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if let fixture = Self.fixtureArgument(in: CommandLine.arguments) {
             return QuotaStore(fixture: fixture, toolchain: Self.environment(in: CommandLine.arguments).toolchain)
         }
-        return QuotaStore()
+        return QuotaStore(ignoringGateway: CommandLine.arguments.contains("--local-records"))
     }()
     private lazy var conversation: ConversationStore = {
         if Self.fixtureArgument(in: CommandLine.arguments) != nil {
             return ConversationStore(fixture: .normal, toolchain: Self.environment(in: CommandLine.arguments).toolchain)
         }
-        return ConversationStore(period: Self.consumptionPeriod(in: CommandLine.arguments))
+        return ConversationStore(period: Self.consumptionPeriod(in: CommandLine.arguments),
+                                 ignoringGateway: CommandLine.arguments.contains("--local-records"))
     }()
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()

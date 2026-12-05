@@ -1060,7 +1060,8 @@ private struct ConversationPaceStrip: View {
                     )
                 }
 
-                if untimedOnly {
+                // Only the gateway leaves requests untimed; an application's own records are explained by the source line.
+                if untimedOnly, pace.source == .gateway {
                     Text("\(pace.requests) 次请求都没有计时记录：非流式请求不记录首 token。")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)

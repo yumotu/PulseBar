@@ -62,4 +62,17 @@ public enum ConversationParsing {
                                   inputTokens: input, outputTokens: output, cacheReadTokens: cached,
                                   cacheWriteTokens: written, session: session)
     }
+
+    /// The end of a Codex turn, with the time its first token took when the rollout records one.
+    /// The turn is the only thing a rollout times; the decoding that follows is not measured.
+    public static func codexTurnEnd(_ root: [String: Any]) -> (at: Date, firstTokenMs: Int?)? {
+        guard let payload = root["payload"] as? [String: Any], payload["type"] as? String == "task_complete",
+              let at = date(from: root["timestamp"]) else { return nil }
+        let first = (payload["time_to_first_token_ms"] as? NSNumber)?.intValue
+        return (at, (first ?? 0) > 0 ? first : nil)
+    }
+
+    public static func codexTurnAborted(_ root: [String: Any]) -> Bool {
+        (root["payload"] as? [String: Any])?["type"] as? String == "turn_aborted"
+    }
 }

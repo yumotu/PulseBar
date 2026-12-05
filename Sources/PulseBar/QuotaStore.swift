@@ -8,9 +8,14 @@ final class QuotaStore: ObservableObject {
     @Published private(set) var refreshing = false
     /// The tools found on this Mac; a fixture run holds the machine its demo stands for.
     @Published private(set) var toolchain: Toolchain
-    let refreshNote: String
+
+    var refreshNote: String {
+        toolchain.quotaSourceIDs.contains("antigravity") ? "每 5 分钟自动刷新 · 反重力 30 分钟" : "每 5 分钟自动刷新"
+    }
 
     private let client = QuotaClient()
+    /// A run that stands for a Mac without cc-switch keeps standing for one.
+    private let ignoresGateway: Bool
     private let queue = DispatchQueue(label: "local.pulsebar.quota", qos: .utility, attributes: .concurrent)
     private var fixture: QuotaFixture?
     private var generation = 0
@@ -26,18 +31,20 @@ final class QuotaStore: ObservableObject {
     /// Demo and preview runs must never advance the reminders that belong to the live app.
     var usesFixtures: Bool { fixture != nil }
 
-    init() {
+    init(ignoringGateway: Bool = false) {
         fixture = nil
-        toolchain = Toolchain.detect()
-        sources = QuotaCatalog.order.map { QuotaCatalog.placeholder($0) }
-        refreshNote = "每 5 分钟自动刷新 · 反重力 30 分钟"
+        let chain = Toolchain.detect(ignoringGateway: ignoringGateway)
+        ignoresGateway = ignoringGateway
+        toolchain = chain
+        // A card is only kept when the tool that provides it is installed.
+        sources = chain.quotaSourceIDs.map { QuotaCatalog.placeholder($0) }
     }
 
     init(fixture: QuotaFixture, toolchain: Toolchain = .complete, now: Date = Date()) {
         self.fixture = fixture
         self.toolchain = toolchain
+        ignoresGateway = false
         sources = QuotaFixtures.make(fixture, now: now).filter { toolchain.quotaSourceIDs.contains($0.id) }
-        refreshNote = "每 5 分钟自动刷新"
     }
 
     // MARK: - Scheduling (live only)
@@ -47,7 +54,10 @@ final class QuotaStore: ObservableObject {
         guard fixture == nil else { return }
         self.active = active
         updateAutoRefresh()
-        if active { refreshIfStale(fastAfter: 60, slowAfter: 300) }
+        if active {
+            redetect()
+            refreshIfStale(fastAfter: 60, slowAfter: 300)
+        }
     }
 
     func setPaused(_ paused: Bool) {
@@ -85,7 +95,7 @@ final class QuotaStore: ObservableObject {
     func refreshIfStale(fastAfter: TimeInterval? = nil, slowAfter: TimeInterval? = nil, now: Date = Date()) {
         guard fixture == nil else { return }
         var due: Set<String> = []
-        for id in QuotaCatalog.order where !inFlight.contains(id) {
+        for id in toolchain.quotaSourceIDs where !inFlight.contains(id) {
             let slow = id == "antigravity"
             let limit = (slow ? slowAfter : fastAfter) ?? (slow ? Self.slowInterval : Self.fastInterval)
             if now.timeIntervalSince(lastAttempt[id] ?? .distantPast) >= limit { due.insert(id) }
@@ -159,7 +169,7 @@ final class QuotaStore: ObservableObject {
     /// Looks again for the tools on this Mac; a card appears or leaves with its tool.
     func redetect() {
         guard fixture == nil else { return }
-        let chain = Toolchain.detect()
+        let chain = Toolchain.detect(ignoringGateway: ignoresGateway)
         guard chain != toolchain else { return }
         toolchain = chain
         let ids = chain.quotaSourceIDs

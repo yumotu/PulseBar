@@ -61,6 +61,8 @@ public struct ConversationPace: Sendable, Codable, Equatable {
         switch source {
         case .gateway:
             return "计时取自 cc-switch 转发的请求。"
+        case .local(let apps) where apps.isEmpty:
+            return "本机记录不含请求计时，只统计输出速度；安装 cc-switch 后可以读取首 token 延迟与解码速度。"
         case .local(let apps):
             return "计时取自 \(apps.map(\.title).joined(separator: "、")) 的本地记录。"
         }

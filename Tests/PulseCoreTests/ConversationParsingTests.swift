@@ -230,4 +230,20 @@ struct ConversationAggregatorTests {
         #expect(total.unpricedModels == ["internal-v9"])
         #expect(total.notes.count == 2)
     }
+
+    @Test func aFinishedCodexTurnKeepsWhenItEndedAndItsFirstToken() throws {
+        let end = try #require(ConversationParsing.codexTurnEnd([
+            "timestamp": "2026-12-04T08:00:00.250Z",
+            "payload": ["type": "task_complete", "time_to_first_token_ms": 1234, "duration_ms": 9000],
+        ]))
+        #expect(end.firstTokenMs == 1234)
+        #expect(abs(end.at.timeIntervalSince1970 - 1_796_371_200.25) < 1)
+        let unmeasured: [String: Any] = ["timestamp": "2026-12-04T08:00:00Z",
+                                         "payload": ["type": "task_complete", "time_to_first_token_ms": NSNull()]]
+        #expect(ConversationParsing.codexTurnEnd(unmeasured)?.firstTokenMs == nil)
+        let counted: [String: Any] = ["timestamp": "2026-12-04T08:00:00Z", "payload": ["type": "token_count"]]
+        #expect(ConversationParsing.codexTurnEnd(counted) == nil)
+        #expect(ConversationParsing.codexTurnAborted(["payload": ["type": "turn_aborted"]]))
+        #expect(!ConversationParsing.codexTurnAborted(["payload": ["type": "task_complete"]]))
+    }
 }

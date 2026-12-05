@@ -15,15 +15,18 @@ final class ConversationStore: ObservableObject {
     private let queue = DispatchQueue(label: "local.pulsebar.conversation", qos: .utility)
     private var fixture: ConversationFixture?
     private var period: ConversationPeriod
-    /// The machine a fixture run stands for; live runs read every record they find.
+    /// The tools installed on this Mac, looked for again whenever the panel opens.
     private var toolchain: Toolchain
+    /// A run that stands for a Mac without cc-switch keeps standing for one.
+    private let ignoresGateway: Bool
     private var generation = 0
     private var lastAttempt: Date?
 
-    init(period: ConversationPeriod = .today) {
+    init(period: ConversationPeriod = .today, ignoringGateway: Bool = false) {
         fixture = nil
         self.period = period
-        toolchain = .complete
+        ignoresGateway = ignoringGateway
+        toolchain = Toolchain.detect(ignoringGateway: ignoringGateway)
         report = ConversationReport(period: period, state: .loading)
         pace = .loading
     }
@@ -33,6 +36,7 @@ final class ConversationStore: ObservableObject {
         self.fixture = fixture
         self.period = period
         self.toolchain = toolchain
+        ignoresGateway = false
         report = ConversationFixtures.make(fixture, period: period, now: now, toolchain: toolchain)
         pace = ConversationFixtures.pace(fixture, now: now, toolchain: toolchain)
     }
@@ -44,6 +48,7 @@ final class ConversationStore: ObservableObject {
     func setActive(_ active: Bool) {
         guard fixture == nil else { return }
         if active {
+            redetect()
             refreshIfStale()
             refreshPace()
             startPaceTimer()
@@ -51,6 +56,14 @@ final class ConversationStore: ObservableObject {
             paceTimer?.cancel()
             paceTimer = nil
         }
+    }
+
+    /// A tool may have been installed or removed since the last look; the records counted follow.
+    private func redetect() {
+        let found = Toolchain.detect(ignoringGateway: ignoresGateway)
+        guard found != toolchain else { return }
+        toolchain = found
+        refresh()
     }
 
     func refreshIfStale(now: Date = Date()) {
@@ -67,12 +80,13 @@ final class ConversationStore: ObservableObject {
         generation += 1
         let generation = self.generation
         let period = self.period
+        let toolchain = self.toolchain
         if report.models.isEmpty {
             report = ConversationReport(period: period, state: .loading)
         }
         queue.async { [weak self] in
             guard let self else { return }
-            let result = self.client.fetch(period: period)
+            let result = self.client.fetch(period: period, toolchain: toolchain)
             DispatchQueue.main.async {
                 guard generation == self.generation else { return }
                 self.lastAttempt = Date()
@@ -86,8 +100,9 @@ final class ConversationStore: ObservableObject {
     func refreshPace() {
         guard fixture == nil else { return }
         let now = Date()
+        let toolchain = self.toolchain
         queue.async { [weak self] in
-            let result = self?.client.pace(now: now) ?? .unavailable("读取已取消。")
+            let result = self?.client.pace(now: now, toolchain: toolchain) ?? .unavailable("读取已取消。")
             DispatchQueue.main.async { self?.pace = result }
         }
     }

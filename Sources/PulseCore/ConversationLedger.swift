@@ -12,18 +12,30 @@ public struct ConversationRecord: Codable, Sendable, Equatable {
     public var cacheReadTokens: Int
     public var cacheWriteTokens: Int
     public var session: String
+    /// From the start of the request to its first token and to its last one; nil when the record
+    /// was not timed.
+    public var firstTokenMs: Int?
+    public var totalMs: Int?
 
     public init(app: ConversationApp, id: String, model: String, at: Date, inputTokens: Int,
-                outputTokens: Int, cacheReadTokens: Int, cacheWriteTokens: Int = 0, session: String) {
+                outputTokens: Int, cacheReadTokens: Int, cacheWriteTokens: Int = 0, session: String,
+                firstTokenMs: Int? = nil, totalMs: Int? = nil) {
         self.app = app; self.id = id; self.model = model; self.at = at
         self.inputTokens = inputTokens; self.outputTokens = outputTokens
         self.cacheReadTokens = cacheReadTokens; self.cacheWriteTokens = cacheWriteTokens; self.session = session
+        self.firstTokenMs = firstTokenMs; self.totalMs = totalMs
     }
 
     /// The whole prompt of the request, which is what a long-context price depends on.
     public var promptTokens: Int { inputTokens + cacheReadTokens + cacheWriteTokens }
 
     public var weight: Int { inputTokens + outputTokens + cacheReadTokens }
+
+    /// The request as one entry of the recent window, carrying whatever timing the record kept.
+    public var timing: ConversationTiming {
+        ConversationTiming(app: app, model: model, at: at, outputTokens: outputTokens,
+                           firstTokenMs: firstTokenMs, totalMs: totalMs)
+    }
 }
 
 public enum ConversationAggregator {

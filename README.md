@@ -93,11 +93,28 @@ bash Scripts/install.sh
 | 解码速度 | 收到第一个 token 之后每秒生成的 token 数，按输出长度加权，长回复比短回复影响大 |
 
 - 窗口内有多个模型时逐个列出请求次数、TTFT 与解码速度；同一模型被多个应用使用时才标出应用名。
-- 计时取自 cc-switch 的请求日志（`proxy_request_logs`）：`first_token_ms` 是首 token 延迟，`latency_ms` 是整条请求耗时，两者之差是解码时间；`duration_ms` 目前全为空，不使用。
+- 安装了 cc-switch 时，计时取自它的请求日志（`proxy_request_logs`）；没有安装时见 1.6.0 一节：`first_token_ms` 是首 token 延迟，`latency_ms` 是整条请求耗时，两者之差是解码时间；`duration_ms` 目前全为空，不使用。
 - 只有流式请求记录首 token。非流式请求计入速度，不计入 TTFT 与解码速度，标题栏写明“N 次有计时”；回复只有一个 token 或一次性到达时测不出解码速度，显示“—”。不经过 cc-switch 的请求不会出现。
 - Codex 的会话行与它的 `proxy` 行是同一批请求，只读 `proxy` 行和 Antigravity、dsh 的会话行；失败的请求与没有任何 token 的空请求不计入。
 - 面板打开期间每 30 秒重新读取一次（只查询网关里最近 10 分钟的行，不解析会话文件），点击刷新按钮也会更新；面板关闭后不再查询。
 
+
+### 安装检测与不依赖 cc-switch（1.6.0）
+
+- 启动时和每次打开面板时检测本机安装了哪些工具，只显示用得上的项目。设置页的“探测项目”列出检测结果，并可点“重新检测”；`Scripts/install.sh` 安装结束时运行 `--detect` 并打印同样的结果。
+
+| 工具 | 判定依据 | 带来的项目 |
+| --- | --- | --- |
+| Claude Code | `~/.claude` | 对话消耗 |
+| Codex | `~/.codex` | Codex 额度卡片、对话消耗 |
+| Antigravity | `~/.gemini/antigravity`、`Antigravity.app` 或 `agy` 命令 | Google Antigravity 额度卡片、对话消耗 |
+| dsh | `~/.dsh` | 对话消耗 |
+| cc-switch | `~/.cc-switch/cc-switch.db` | DeepSeek 与“其他提供方”卡片；对话消耗和响应速度改读 cc-switch 的日志 |
+
+- cc-switch 只在安装时使用。没有它时，对话消耗改从各工具自己的记录统计：Antigravity 读 `~/.gemini/antigravity/conversations/*.db`（WAL 模式的数据库，原地只读打开或读临时副本，不改动原文件），dsh 读 `~/.dsh/sessions` 下压缩的会话文件（用仓库内置的 zstd 解压），Codex 和 Claude Code 的读法不变。DeepSeek 余额和“其他提供方”用量只有 cc-switch 这一个来源，没有安装时不显示这两张卡片。
+- 响应速度同样分两种。有 cc-switch 时取它转发的请求；没有时，Antigravity 和 dsh 的每次请求都有首 token 时间和结束时间，Codex 只有每一轮的首 token 延迟（`task_complete.time_to_first_token_ms`，没有解码速度），Claude Code 的记录不含计时，只把输出量计入速度。
+- Antigravity 的会话库只用编号记录模型，编号与名称的对照表在 `AntigravityRecords.modelNames`。表里没有的编号显示为“模型 #编号”并按未定价处理，不猜名称和价格。
+- 两边的数字不会完全相同，这是正常的：已经删除的会话只留在 cc-switch 的日志里，本地库里没有；不经过 cc-switch 的请求只出现在本地库里。
 
 ## 指标
 
@@ -118,7 +135,7 @@ bash Scripts/install.sh
 
 ## 构建与验证
 
-需要 macOS 与 Swift 6.0 或更新的 Xcode Command Line Tools。无需完整 Xcode 项目或第三方包。
+需要 macOS 与 Swift 6.0 或更新的 Xcode Command Line Tools。无需完整 Xcode 项目或外部依赖；仓库内附带 zstd 的解压部分源码（BSD 许可，见 `Sources/CZstd/zstd/LICENSE`）。
 
 ```sh
 bash Scripts/check.sh
@@ -144,21 +161,25 @@ dist/PulseBar.app/Contents/MacOS/PulseBar --quota-alerts-check --fixture normal
 dist/PulseBar.app/Contents/MacOS/PulseBar --conversation-diagnose --period today
 dist/PulseBar.app/Contents/MacOS/PulseBar --conversation-diagnose --period week --at 2026-12-01T15:59:59Z
 dist/PulseBar.app/Contents/MacOS/PulseBar --pace-diagnose
+dist/PulseBar.app/Contents/MacOS/PulseBar --conversation-diagnose --period week --local-records
+dist/PulseBar.app/Contents/MacOS/PulseBar --pace-diagnose --local-records
+dist/PulseBar.app/Contents/MacOS/PulseBar --local-records-check
 bash Scripts/quota-preview.sh
 dist/PulseBar.app/Contents/MacOS/PulseBar --quota-demo
 dist/PulseBar.app/Contents/MacOS/PulseBar --quota-demo --environment withoutCcSwitch
 dist/PulseBar.app/Contents/MacOS/PulseBar --detect
 ```
 
-`--pace-diagnose` 读取网关最近 10 分钟的请求计时并输出 JSON（可加 `--at` 指定窗口结束时刻）。`quota-preview.sh` 用假数据渲染额度页的每个状态；`--quota-demo` 打开用假数据驱动的交互式面板，可在正常、空、加载、离线、失败、登录过期、边界等场景间切换。`--quota-alerts-check` 对一组假数据跑两遍提醒规则并输出 JSON：第一遍是应当发出的提醒，第二遍应为空，用于确认同一数值不会重复提醒；它不发送通知、不写入已提醒记录。
+`--pace-diagnose` 读取网关最近 10 分钟的请求计时并输出 JSON（可加 `--at` 指定窗口结束时刻）。`--local-records` 让诊断命令和截图按“没有安装 cc-switch”读取；`--local-records-check` 把各工具自己的记录与 cc-switch 的日志按会话和秒逐条配对，输出模型、token 和计时一致的条数。`quota-preview.sh` 用假数据渲染额度页的每个状态；`--quota-demo` 打开用假数据驱动的交互式面板，可在正常、空、加载、离线、失败、登录过期、边界等场景间切换。`--quota-alerts-check` 对一组假数据跑两遍提醒规则并输出 JSON：第一遍是应当发出的提醒，第二遍应为空，用于确认同一数值不会重复提醒；它不发送通知、不写入已提醒记录。
 
 `--detect` 探测本机安装了哪些工具（Claude Code、Codex、Antigravity、dsh、cc-switch）并输出额度页保留的项目，`Scripts/install.sh` 安装结束时也会运行一次。预览与 Demo 可加 `--environment <complete|withoutCcSwitch|withoutCodex|claudeCodeOnly|bare>`，按另一台机器的安装情况查看保留的项目。
 
 ## 代码
 
-- `Sources/PulseCore`：数据模型、系统采集、差值计算、格式化；模型额度的数据结构与各来源的解析；对话消耗的记录、聚合、官方单价与本地记录解析；最近 10 分钟响应速度的计时规则。
+- `Sources/PulseCore`：数据模型、系统采集、差值计算、格式化；模型额度的数据结构与各来源的解析；安装检测；对话消耗的记录、聚合、官方单价，以及 Claude Code、Codex、Antigravity、dsh 各自记录的解析；最近 10 分钟响应速度的计时规则。
 - `Sources/CPlatform`：主路由接口的 64 位网络计数器。
-- `Sources/PulseBar`：菜单栏、中文面板、偏好设置、登录启动；模型额度的取数（凭据读取、官方用量接口、agy 子进程、cc-switch 只读查询）；会话文件的增量索引、cc-switch 会话行查询与最近 10 分钟的请求计时查询。
-- `Tests/PulseCoreTests`：计数器回绕、重置、内存口径、真实硬件采样；额度解析与格式化、提醒阈值、对话消耗解析与聚合测试。
+- `Sources/CZstd`：Zstandard v1.5.7 的解压部分源码，读取 dsh 的压缩会话文件。
+- `Sources/PulseBar`：菜单栏、中文面板、偏好设置、登录启动；模型额度的取数（凭据读取、官方用量接口、agy 子进程、cc-switch 只读查询）；按安装检测的结果选择会话记录的来源，会话文件的增量索引，以及 cc-switch 会话行与请求计时的只读查询。
+- `Tests/PulseCoreTests`：计数器回绕、重置、内存口径、真实硬件采样；额度解析与格式化、提醒阈值、安装检测、zstd 解压、各工具会话记录的解析、对话消耗聚合与响应速度测试。
 
-GPU 字段参考 [Stats](https://github.com/exelban/stats)，相关 MIT 许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+GPU 字段参考 [Stats](https://github.com/exelban/stats)（MIT），dsh 会话文件的解压使用 [Zstandard](https://github.com/facebook/zstd)（BSD），许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

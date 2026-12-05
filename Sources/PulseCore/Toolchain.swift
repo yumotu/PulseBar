@@ -80,15 +80,27 @@ public struct Toolchain: Sendable, Equatable, Codable {
         switch timing {
         case .gateway: return "cc-switch 转发的请求计时"
         case .local(let apps): return apps.map(\.title).joined(separator: "、") + " 的本地记录"
-        case .none: return "没有可读取计时的来源"
+        case .none: return "没有请求计时，只统计输出速度"
+        }
+    }
+
+    /// The same choice in the form the pace figures carry.
+    public var timingSource: ConversationTimingSource {
+        switch timing {
+        case .gateway: return .gateway
+        case .local(let apps): return .local(apps)
+        case .none: return .local([])
         }
     }
 }
 
 public extension Toolchain {
+    /// `ignoringGateway` stands for a Mac without cc-switch even where it is installed, which is
+    /// how a run reads the other tools' own records.
     static func detect(home: URL = FileManager.default.homeDirectoryForCurrentUser,
                        applications: URL = URL(fileURLWithPath: "/Applications", isDirectory: true),
-                       searchPath: String = ProcessInfo.processInfo.environment["PATH"] ?? "") -> Toolchain {
+                       searchPath: String = ProcessInfo.processInfo.environment["PATH"] ?? "",
+                       ignoringGateway: Bool = false) -> Toolchain {
         let manager = FileManager.default
         func directory(_ path: String) -> Bool {
             var isDirectory: ObjCBool = false
@@ -102,7 +114,8 @@ public extension Toolchain {
             antigravity: directory(home.appendingPathComponent(".gemini/antigravity").path)
                 || antigravityApp || Executable.find("agy", home: home, searchPath: searchPath) != nil,
             dsh: directory(home.appendingPathComponent(".dsh").path),
-            ccSwitch: manager.fileExists(atPath: home.appendingPathComponent(".cc-switch/cc-switch.db").path))
+            ccSwitch: !ignoringGateway
+                && manager.fileExists(atPath: home.appendingPathComponent(".cc-switch/cc-switch.db").path))
     }
 }
 
