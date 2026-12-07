@@ -4,10 +4,15 @@ import PulseCore
 
 /// Conversation spend shown at the bottom of the quota page. Live mode indexes local session
 /// records on a background queue; fixture mode drives the demo and previews.
+///
+/// One reading of the records yields the figures of both periods. They stay on screen while the
+/// next reading runs, so a period switch or a refresh never clears the section.
 final class ConversationStore: ObservableObject {
     @Published private(set) var report: ConversationReport
     /// How quickly the models answered in the ten minutes before the last reading.
     @Published private(set) var pace: ConversationPaceState?
+    /// The records are being read again; the figures shown are those of the reading before.
+    @Published private(set) var reading = false
     private static let paceInterval: TimeInterval = 30
     private var paceTimer: DispatchSourceTimer?
 
@@ -19,6 +24,9 @@ final class ConversationStore: ObservableObject {
     private var toolchain: Toolchain
     /// A run that stands for a Mac without cc-switch keeps standing for one.
     private let ignoresGateway: Bool
+    /// The figures of each period as the last reading reported them.
+    private var reports: [ConversationPeriod: ConversationReport]
+    private let savedReportsURL: URL
     private var generation = 0
     private var lastAttempt: Date?
 
@@ -27,7 +35,10 @@ final class ConversationStore: ObservableObject {
         self.period = period
         ignoresGateway = ignoringGateway
         toolchain = Toolchain.detect(ignoringGateway: ignoringGateway)
-        report = ConversationReport(period: period, state: .loading)
+        savedReportsURL = client.savedReportsURL
+        // What an earlier run of today read stands in until this run has read the records itself.
+        reports = Self.savedReports(at: savedReportsURL)
+        report = reports[period] ?? ConversationReport(period: period, state: .loading)
         pace = .loading
     }
 
@@ -37,6 +48,8 @@ final class ConversationStore: ObservableObject {
         self.period = period
         self.toolchain = toolchain
         ignoresGateway = false
+        reports = [:]
+        savedReportsURL = client.savedReportsURL
         report = ConversationFixtures.make(fixture, period: period, now: now, toolchain: toolchain)
         pace = ConversationFixtures.pace(fixture, now: now, toolchain: toolchain)
     }
@@ -79,18 +92,24 @@ final class ConversationStore: ObservableObject {
         }
         generation += 1
         let generation = self.generation
-        let period = self.period
         let toolchain = self.toolchain
-        if report.models.isEmpty {
+        // A period without any figures yet waits for them; the others keep what they show.
+        if reports[period] == nil {
             report = ConversationReport(period: period, state: .loading)
         }
+        reading = true
         queue.async { [weak self] in
             guard let self else { return }
-            let result = self.client.fetch(period: period, toolchain: toolchain)
+            let latest = self.client.read(toolchain: toolchain)
+            var reports: [ConversationPeriod: ConversationReport] = [:]
+            for period in ConversationPeriod.allCases { reports[period] = latest.report(for: period) }
             DispatchQueue.main.async {
                 guard generation == self.generation else { return }
                 self.lastAttempt = Date()
-                if self.period == period { self.report = result }
+                self.reading = false
+                self.reports = reports
+                if let current = reports[self.period] { self.report = current }
+                self.saveReports()
             }
         }
         // The refresh button stands behind both readings; a period switch only moves the window of the spend.
@@ -116,6 +135,8 @@ final class ConversationStore: ObservableObject {
         paceTimer = timer
     }
 
+    /// Shows the other period's figures from the last reading at once; they are read again only
+    /// when that reading has grown stale, and the newer figures replace them when they arrive.
     func setPeriod(_ period: ConversationPeriod) {
         guard period != self.period else { return }
         self.period = period
@@ -123,8 +144,33 @@ final class ConversationStore: ObservableObject {
             report = ConversationFixtures.make(fixture, period: period, toolchain: toolchain)
             return
         }
-        report = ConversationReport(period: period, state: .loading)
-        refresh()
+        report = reports[period] ?? ConversationReport(period: period, state: .loading)
+        refreshIfStale()
+    }
+
+    // MARK: - Saved figures
+
+    /// The figures an earlier run of today saved. Those of another day describe another window,
+    /// so a new day starts with a reading.
+    private static func savedReports(at url: URL) -> [ConversationPeriod: ConversationReport] {
+        guard let data = try? Data(contentsOf: url),
+              let saved = try? JSONDecoder().decode([ConversationReport].self, from: data) else { return [:] }
+        var reports: [ConversationPeriod: ConversationReport] = [:]
+        for report in saved {
+            guard let updatedAt = report.updatedAt, Calendar.current.isDateInToday(updatedAt) else { continue }
+            reports[report.period] = report
+        }
+        return reports
+    }
+
+    private func saveReports() {
+        let saved = ConversationPeriod.allCases.compactMap { reports[$0] }
+        let url = savedReportsURL
+        queue.async {
+            guard let data = try? JSONEncoder().encode(saved) else { return }
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     // MARK: - Fixtures

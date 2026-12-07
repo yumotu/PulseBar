@@ -476,7 +476,7 @@ private struct SettingsPanel: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("PulseBar 1.6.0").font(.system(size: 11, weight: .medium))
+                    Text("PulseBar 1.6.1").font(.system(size: 11, weight: .medium))
                     Text("内存统计扣除可回收文件缓存；磁盘百分比为启动盘已用空间，读写速度统计内置磁盘。GPU 显示负载最高的设备，驱动不支持时显示 —。网络累计仅计算本次运行的有效采样区间。")
                         .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 10) {

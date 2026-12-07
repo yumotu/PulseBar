@@ -40,6 +40,10 @@ enum PulseBarMain {
             checkLocalRecords()
             return
         }
+        if arguments.contains("--conversation-switch-check") {
+            checkConversationSwitch()
+            return
+        }
         if arguments.contains("--detect") {
             detectTools()
             return
@@ -231,6 +235,43 @@ enum PulseBarMain {
             print("    计时相差超过 \(ConversationClient.timingToleranceMs) 毫秒或一侧缺失：\(check.timingOff) 条"
                   + (check.timingOff > 0 ? "，最大相差 \(check.largestTimingGapMs) 毫秒" : ""))
         }
+    }
+
+    /// Reads the live records and switches the period, to show that the other period's figures
+    /// are there at once and that a new reading leaves the figures on screen while it runs.
+    private static func checkConversationSwitch() {
+        let store = ConversationStore(period: .today)
+        func describe(_ report: ConversationReport) -> String {
+            switch report.state {
+            case .ready: return "ready（\(report.models.count) 个模型）"
+            case .empty: return "empty"
+            case .unavailable: return "unavailable"
+            case .loading: return "loading"
+            }
+        }
+        // The store delivers on the main queue, which only runs while the run loop turns.
+        func settle() -> TimeInterval {
+            let started = Date()
+            while store.reading || store.report.state == .loading, Date().timeIntervalSince(started) < 600 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+            return Date().timeIntervalSince(started)
+        }
+        func seconds(_ value: TimeInterval) -> String { String(format: "%.1f", value) }
+        print("切换统计周期检查（今天 → 近 7 天）")
+        // Nothing is read until the panel opens, so what a run starts with is what an earlier one saved.
+        print("  启动时的内容：\(describe(store.report))")
+        store.refresh()
+        print("  读取会话记录：\(seconds(settle())) 秒，完成后 \(describe(store.report))")
+        store.setPeriod(.week)
+        let behind = store.reading ? "后台正在重新读取" : "上次的读取还不满 5 分钟，没有重新读取"
+        print("  切换到近 7 天：立即显示 \(describe(store.report))；\(behind)")
+        let afterSwitch = settle()
+        if afterSwitch > 0 { print("  后台读取：\(seconds(afterSwitch)) 秒") }
+        store.refresh()
+        let during = describe(store.report)
+        let again = settle()
+        print("  手动刷新：读取期间显示 \(during)，\(seconds(again)) 秒后更新为 \(describe(store.report))")
     }
 
     /// The tools a run stands for. `--local-records` leaves cc-switch out, so the applications'

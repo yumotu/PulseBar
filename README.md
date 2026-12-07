@@ -57,7 +57,7 @@ bash Scripts/install.sh
   - Antigravity / dsh：cc-switch `proxy_request_logs` 中 `agy_session` / `dsh_session` 的请求行。不使用 proxy 行，避免与这两个应用自身的会话记录重复。
 - 输入为未命中缓存的输入 token，缓存读取单列；“轮次”是各来源自己记录的消息 / 模型调用 / 请求数，同一会话可能使用多个模型。
 - 首次统计解析近 7 天变更过的会话文件（本机十几秒），之后按文件修改时间与大小缓存到 `~/Library/Caches/local.pulsebar.monitor/conversation-index.json`，只重读变化的文件（约 0.1–0.4 秒）。只读取用量字段，不读取对话正文，也不新增网络请求。
-- 打开面板、切换周期或点击刷新时重新统计；面板关闭时不统计。文件缺失或个别来源读取失败时会显示其余数据，并列出失败原因。
+- 打开面板、切换周期或点击刷新时，上一次的结果继续显示，新的统计在后台进行，完成后才替换（1.6.1）；切换周期直接显示同一次读取得到的另一个周期的结果，上一次读取超过 5 分钟才会重新读取。应用启动后先显示当天保存的上一次结果。面板关闭时不统计。文件缺失或个别来源读取失败时会显示其余数据，并列出失败原因。
 
 ### 每日折算费用（1.4.0）
 
@@ -164,13 +164,14 @@ dist/PulseBar.app/Contents/MacOS/PulseBar --pace-diagnose
 dist/PulseBar.app/Contents/MacOS/PulseBar --conversation-diagnose --period week --local-records
 dist/PulseBar.app/Contents/MacOS/PulseBar --pace-diagnose --local-records
 dist/PulseBar.app/Contents/MacOS/PulseBar --local-records-check
+dist/PulseBar.app/Contents/MacOS/PulseBar --conversation-switch-check
 bash Scripts/quota-preview.sh
 dist/PulseBar.app/Contents/MacOS/PulseBar --quota-demo
 dist/PulseBar.app/Contents/MacOS/PulseBar --quota-demo --environment withoutCcSwitch
 dist/PulseBar.app/Contents/MacOS/PulseBar --detect
 ```
 
-`--pace-diagnose` 读取网关最近 10 分钟的请求计时并输出 JSON（可加 `--at` 指定窗口结束时刻）。`--local-records` 让诊断命令和截图按“没有安装 cc-switch”读取；`--local-records-check` 把各工具自己的记录与 cc-switch 的日志按会话和秒逐条配对，输出模型、token 和计时一致的条数。`quota-preview.sh` 用假数据渲染额度页的每个状态；`--quota-demo` 打开用假数据驱动的交互式面板，可在正常、空、加载、离线、失败、登录过期、边界等场景间切换。`--quota-alerts-check` 对一组假数据跑两遍提醒规则并输出 JSON：第一遍是应当发出的提醒，第二遍应为空，用于确认同一数值不会重复提醒；它不发送通知、不写入已提醒记录。
+`--pace-diagnose` 读取网关最近 10 分钟的请求计时并输出 JSON（可加 `--at` 指定窗口结束时刻）。`--local-records` 让诊断命令和截图按“没有安装 cc-switch”读取；`--local-records-check` 把各工具自己的记录与 cc-switch 的日志按会话和秒逐条配对，输出模型、token 和计时一致的条数。`--conversation-switch-check` 读取真实记录并切换统计周期，输出一次读取的用时，以及切换和刷新期间屏幕上显示的是哪一次的结果。`quota-preview.sh` 用假数据渲染额度页的每个状态；`--quota-demo` 打开用假数据驱动的交互式面板，可在正常、空、加载、离线、失败、登录过期、边界等场景间切换。`--quota-alerts-check` 对一组假数据跑两遍提醒规则并输出 JSON：第一遍是应当发出的提醒，第二遍应为空，用于确认同一数值不会重复提醒；它不发送通知、不写入已提醒记录。
 
 `--detect` 探测本机安装了哪些工具（Claude Code、Codex、Antigravity、dsh、cc-switch）并输出额度页保留的项目，`Scripts/install.sh` 安装结束时也会运行一次。预览与 Demo 可加 `--environment <complete|withoutCcSwitch|withoutCodex|claudeCodeOnly|bare>`，按另一台机器的安装情况查看保留的项目。
 

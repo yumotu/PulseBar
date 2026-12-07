@@ -76,6 +76,8 @@ struct ConversationClient {
     private let cacheURL: URL
     private let calendar: Calendar
     private var databaseURL: URL { home.appendingPathComponent(".cc-switch/cc-switch.db") }
+    /// Where the store keeps the figures of its last reading, to show them before the first one of a run.
+    var savedReportsURL: URL { cacheURL.deletingLastPathComponent().appendingPathComponent("conversation-reports.json") }
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser,
          cacheURL: URL? = nil, calendar: Calendar = .current) {
@@ -87,17 +89,38 @@ struct ConversationClient {
         self.calendar = calendar
     }
 
-    /// The spend of a period, counted from the records of the tools that are installed.
-    func fetch(period: ConversationPeriod, now: Date = Date(), toolchain: Toolchain) -> ConversationReport {
+    /// Everything one reading of the session records found. A report is cut from it for either
+    /// period, so switching periods needs no second reading.
+    struct Reading {
+        var records: [ConversationRecord]
+        var problems: [String]
+        var footnotes: [String]
+        /// False when no installed tool leaves records that can be counted.
+        var counted: Bool
+        var now: Date
+        var calendar: Calendar
+
+        func report(for period: ConversationPeriod) -> ConversationReport {
+            guard counted else {
+                return ConversationReport(period: period, state: .unavailable("未检测到可读取会话记录的工具。"), updatedAt: now)
+            }
+            return ConversationAggregator.report(from: records, period: period, now: now, calendar: calendar,
+                                                 problems: problems, footnotes: footnotes)
+        }
+    }
+
+    /// Reads the records of the installed tools, parsing again only the files that changed since
+    /// the last reading.
+    func read(toolchain: Toolchain, now: Date = Date()) -> Reading {
         let sources = ConversationSources(toolchain: toolchain)
         let counted = sources.countedApps
         guard !counted.isEmpty else {
-            return ConversationReport(period: period, state: .unavailable("未检测到可读取会话记录的工具。"), updatedAt: now)
+            return Reading(records: [], problems: [], footnotes: [], counted: false, now: now, calendar: calendar)
         }
-        // Always index the whole week window so switching periods does not re-read unchanged files.
+        // The whole week is indexed so that both periods come out of one reading.
         let weekStart = ConversationAggregator.start(of: .week, now: now, calendar: calendar)
         var problems: [String] = []
-        let index = loadIndex(since: weekStart, base: nil, sources: sources, problems: &problems)
+        let index = loadIndex(since: weekStart, base: loadCache(), sources: sources, problems: &problems)
         var records = index.claude.values.flatMap(\.records) + index.codex.values.flatMap(\.records)
             + index.antigravity.values.flatMap(\.records) + index.dsh.values.flatMap(\.records)
         if sources.antigravity == .gateway || sources.dsh == .gateway {
@@ -105,9 +128,27 @@ struct ConversationClient {
             records += outcome.records.filter { sources.counts($0.app) }
             if let problem = outcome.problem { problems.append(problem) }
         }
-        saveCache(index)
-        return ConversationAggregator.report(from: records, period: period, now: now, calendar: calendar,
-                                             problems: problems, footnotes: ConversationAggregator.footnotes(for: counted))
+        saveCache(pruned(index, since: weekStart))
+        return Reading(records: records, problems: problems, footnotes: ConversationAggregator.footnotes(for: counted),
+                       counted: true, now: now, calendar: calendar)
+    }
+
+    /// The spend of one period, as a single reading reports it.
+    func fetch(period: ConversationPeriod, now: Date = Date(), toolchain: Toolchain) -> ConversationReport {
+        read(toolchain: toolchain, now: now).report(for: period)
+    }
+
+    /// Leaves out the files that have aged out of the window, so the cache does not grow without end.
+    private func pruned(_ index: Index, since: Date) -> Index {
+        func current(_ entries: [String: FileRecords]) -> [String: FileRecords] {
+            entries.filter { identity(of: URL(fileURLWithPath: $0.key))?.modified ?? 0 >= since.timeIntervalSince1970 }
+        }
+        var index = index
+        index.claude = current(index.claude)
+        index.codex = current(index.codex)
+        index.antigravity = current(index.antigravity)
+        index.dsh = current(index.dsh)
+        return index
     }
 
     // MARK: - Index
@@ -508,17 +549,25 @@ struct ConversationClient {
             options: [.skipsHiddenFiles]) else { return [] }
         var result: [URL] = []
         for case let url as URL in enumerator where url.pathExtension == suffix {
-            guard let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                  modified >= since else { continue }
-            result.append(url)
+            if let identity = identity(of: url), identity.modified >= since.timeIntervalSince1970 { result.append(url) }
         }
         return result
     }
 
+    /// When a file last changed and how large it is. The write-ahead log SQLite keeps beside a
+    /// database counts as part of it: the newest rows wait there until they are merged into the file.
     private func identity(of url: URL) -> (modified: Double, size: Int)? {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+        let manager = FileManager.default
+        guard let attributes = try? manager.attributesOfItem(atPath: url.path),
               let modified = attributes[.modificationDate] as? Date else { return nil }
-        return (modified.timeIntervalSince1970, (attributes[.size] as? NSNumber)?.intValue ?? 0)
+        var stamp = modified.timeIntervalSince1970
+        var size = (attributes[.size] as? NSNumber)?.intValue ?? 0
+        if let log = try? manager.attributesOfItem(atPath: url.path + "-wal"),
+           let written = log[.modificationDate] as? Date {
+            stamp = max(stamp, written.timeIntervalSince1970)
+            size += (log[.size] as? NSNumber)?.intValue ?? 0
+        }
+        return (stamp, size)
     }
 
     private func matches(_ entry: FileRecords, _ url: URL) -> Bool {

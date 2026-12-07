@@ -130,10 +130,16 @@ struct QuotaView: View {
                 quota.refresh()
                 conversation?.refresh()
             } label: {
-                SpinningRefreshIcon(spinning: quota.refreshing)
-                    .frame(width: 24, height: 24)
-                    .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.primary.opacity(0.06)))
+                Group {
+                    if let conversation {
+                        ReadingRefreshIcon(quotaRefreshing: quota.refreshing, conversation: conversation)
+                    } else {
+                        SpinningRefreshIcon(spinning: quota.refreshing)
+                    }
+                }
+                .frame(width: 24, height: 24)
+                .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.primary.opacity(0.06)))
             }
             .buttonStyle(.plain)
             .disabled(quota.refreshing)
@@ -680,6 +686,17 @@ struct QuotaView: View {
 }
 
 // MARK: - Conversation Section
+
+/// The refresh icon of the quota page, which also turns while the conversation records are read
+/// behind the figures they replace.
+private struct ReadingRefreshIcon: View {
+    let quotaRefreshing: Bool
+    @ObservedObject var conversation: ConversationStore
+
+    var body: some View {
+        SpinningRefreshIcon(spinning: quotaRefreshing || conversation.reading)
+    }
+}
 
 private struct ConversationSection: View {
     @ObservedObject var store: ConversationStore
