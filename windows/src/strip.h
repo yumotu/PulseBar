@@ -74,8 +74,8 @@ private:
         bool bigTop = false;
     };
 
-    static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, lParam lParam);
-    LRESULT HandleMessage(UINT message, WPARAM wParam, lParam lParam);
+    static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+    LRESULT HandleMessage(UINT message, WPARAM wParam, LPARAM lParam);
 
     void Apply(const Sample& sample);
     void HideNow();

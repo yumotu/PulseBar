@@ -555,7 +555,6 @@ void ShowTrayMenu(POINT point) {
                 g_settings.ime = static_cast<ImeMethod>(command - kMenuImeBase);
                 ApplySettings();
             } else if (command >= kMenuOpacityBase && command < kMenuOpacityBase + 4) {
-                static constexpr int kOpacityValues[4] = {70, 85, 95, 100};
                 g_settings.floatOpacity = kOpacityValues[command - kMenuOpacityBase];
                 ApplySettings();
             }
