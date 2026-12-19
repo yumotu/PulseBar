@@ -2,6 +2,11 @@
 #include <cstdio>
 #include <string>
 
+#include "ai/ai_models.h"
+#include "ai/ai_parsers.h"
+#include "ai/json_lite.h"
+#include "ai/model_pricing.h"
+#include "ai/protobuf.h"
 #include "format.h"
 #include "geometry.h"
 #include "layout.h"
@@ -117,6 +122,34 @@ static void geometryTests() {
 
     // A strip taller than the taskbar is a configuration error.
     CHECK(!computeStripRect(taskbar, tray, 320, 64, &out));
+
+    // Floating widget clamping and edge snapping.
+    const Rect work{0, 0, 1920, 1032};
+    const Rect def = defaultFloatingRect(work, 290, 46, 18);
+    CHECK(def.right == 1902);
+    CHECK(def.bottom == 1014);
+    CHECK(def.width() == 290);
+    CHECK(def.height() == 46);
+
+    // Off-screen candidate clamps cleanly back inside the work area.
+    const Rect offLeft = clampFloatingRect(Rect{-40, -20, 250, 26}, work, 0);
+    CHECK(offLeft.left == 0);
+    CHECK(offLeft.top == 0);
+    CHECK(offLeft.width() == 290);
+    CHECK(offLeft.height() == 46);
+
+    const Rect offRight = clampFloatingRect(Rect{1800, 1020, 2090, 1066}, work, 0);
+    CHECK(offRight.right == 1920);
+    CHECK(offRight.bottom == 1032);
+
+    // Near-edge candidate snaps to the edge when snapThreshold > 0.
+    const Rect nearEdge = clampFloatingRect(Rect{8, 10, 298, 56}, work, 12);
+    CHECK(nearEdge.left == 0);
+    CHECK(nearEdge.top == 0);
+
+    const Rect farFromEdge = clampFloatingRect(Rect{40, 40, 330, 86}, work, 12);
+    CHECK(farFromEdge.left == 40);
+    CHECK(farFromEdge.top == 40);
 }
 
 static void tapHoldTests() {
@@ -192,12 +225,83 @@ static void layoutTests() {
     }
 }
 
+static void aiCoreTests() {
+    // 1. JSON parser
+    ai::JsonValue j;
+    CHECK(ai::ParseJson("{\"a\":1,\"b\":\"hi\\n\",\"c\":[true,null,3.5]}", &j));
+    CHECK(j.isObject());
+    CHECK(j.getInt64("a") == 1);
+    CHECK_STR(j.getString("b"), "hi\n");
+    CHECK(j.get("c") && j.get("c")->isArray() && j.get("c")->asArray().size() == 3);
+
+    // 2. Protobuf decoder (field 1 varint = 15)
+    const std::uint8_t pb[] = {0x08, 0x0F};
+    std::vector<ai::ProtoField> fields;
+    CHECK(ai::DecodeProtobuf(pb, sizeof(pb), &fields));
+    std::int64_t val = 0;
+    CHECK(ai::GetProtoInt(fields, 1, &val) && val == 15);
+
+    // 3. Pricing rules
+    ai::ConversationRate rate;
+    CHECK(ai::ModelPricing::RateFor("vendor/claude-opus-5-5-high", 1764734400, 1000, &rate));
+    CHECK(std::fabs(rate.input - 4.0) < 1e-9);
+    CHECK(std::fabs(rate.cacheWrite - 5.0) < 1e-9);  // 1.25x
+
+    // Long context tier for Claude Haiku 5.5 (> 100K)
+    CHECK(ai::ModelPricing::RateFor("claude-haiku-5-5", 1764734400, 120000, &rate));
+    CHECK(std::fabs(rate.input - 0.50) < 1e-9);
+
+    // DeepSeek peak (Wed 2026-12-02 10:00 BJT = 02:00 UTC) vs off-peak (20:00 BJT = 12:00 UTC)
+    std::int64_t peakUtc = 0, offPeakUtc = 0;
+    CHECK(ai::ParseIso8601Unix("2026-12-02T02:00:00Z", &peakUtc));
+    CHECK(ai::ParseIso8601Unix("2026-12-02T12:00:00Z", &offPeakUtc));
+    CHECK(ai::ModelPricing::IsPeakBeijing(peakUtc));
+    CHECK(!ai::ModelPricing::IsPeakBeijing(offPeakUtc));
+    CHECK(ai::ModelPricing::RateFor("deepseek-flash", peakUtc, 100, &rate));
+    CHECK(std::fabs(rate.input - 0.30) < 1e-9);
+    CHECK(ai::ModelPricing::RateFor("deepseek-flash", offPeakUtc, 100, &rate));
+    CHECK(std::fabs(rate.input - 0.15) < 1e-9);
+
+    // Qwen partial pricing (cached input unpriced)
+    CHECK(ai::ModelPricing::RateFor("qwen4-max", peakUtc, 100, &rate));
+    const auto qCharge = rate.charge(1000000, 500000, 0, 0);
+    CHECK(qCharge.unpricedTokens == 500000);
+    CHECK(std::fabs(qCharge.priced - 1.413) < 1e-6);
+
+    // 4. Parsers + dedupe + aggregation
+    const std::string claudeLine =
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-02T02:00:00Z\","
+        "\"sessionId\":\"s1\",\"message\":{\"id\":\"m1\",\"model\":\"claude-opus-5-5\","
+        "\"usage\":{\"input_tokens\":1000,\"output_tokens\":200,\"cache_read_input_tokens\":500}}}\n"
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-02T02:00:01Z\","
+        "\"sessionId\":\"s1\",\"message\":{\"id\":\"m1\",\"model\":\"claude-opus-5-5\","
+        "\"usage\":{\"input_tokens\":1000,\"output_tokens\":400,\"cache_read_input_tokens\":500}}}\n";
+    std::vector<ai::ConversationRecord> recs;
+    ai::ParseClaudeJsonl(claudeLine, "fallback", &recs);
+    const auto rep =
+        ai::AggregateConversations(recs, ai::ConversationPeriod::Today, peakUtc + 60, 8 * 3600);
+    CHECK(rep.sessionCount == 1);
+    CHECK(rep.totalOutput == 400);  // deduped keeping fullest streaming snapshot
+    CHECK(rep.totalInput == 1000);
+
+    // 5. Formatters
+    CHECK_STR(ai::FormatUsd(12.345), "$12.35");
+    CHECK_STR(ai::FormatUsd(0.001), "<$0.01");
+    CHECK_STR(ai::FormatUsd(0.0), "$0");
+    CHECK_STR(ai::FormatTokens(1500), "1.5K");
+    CHECK_STR(ai::FormatLatencyMs(860), "860 ms");
+    CHECK_STR(ai::FormatLatencyMs(1250), "1.3 s");
+    CHECK_STR(ai::FormatTokPerSec(88.4), "88");
+    CHECK_STR(ai::AntigravityModelName(1532), "gemini-4-neon-high");
+}
+
 int main() {
     formatTests();
     metricsTests();
     geometryTests();
     layoutTests();
     tapHoldTests();
+    aiCoreTests();
     if (g_failures == 0) {
         std::printf("ok  %d checks\n", g_checks);
         return 0;

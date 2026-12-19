@@ -241,6 +241,11 @@ LRESULT DashboardWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
             InvalidateRect(hwnd_, nullptr, FALSE);
             return 0;
         }
+        case WM_LBUTTONUP:
+            if (onClick) {
+                onClick(static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)));
+            }
+            return 0;
         case WM_ACTIVATE:
             if (!wide_ && LOWORD(wParam) == WA_INACTIVE) Hide();
             return 0;

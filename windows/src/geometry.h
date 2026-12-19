@@ -22,4 +22,12 @@ bool isHorizontalTaskbar(const Rect& taskbar);
 bool computeStripRect(const Rect& taskbar, const Rect& tray, int wantedWidth, int stripHeight,
                       Rect* out);
 
+// Clamps a floating widget rectangle so it stays completely inside `workArea`
+// and optionally snaps edges within `snapThreshold` pixels to the nearest edge.
+Rect clampFloatingRect(const Rect& candidate, const Rect& workArea, int snapThreshold = 0);
+
+// Default resting position for the floating widget: bottom-right corner of the
+// work area with `margin` pixels of breathing room.
+Rect defaultFloatingRect(const Rect& workArea, int width, int height, int margin);
+
 }  // namespace pulsebar

@@ -13,7 +13,7 @@ constexpr wchar_t kClassName[] = L"PulseBar.Settings";
 constexpr int kIdSave = 2001;
 constexpr int kIdCancel = 2002;
 constexpr int kWidth = 470;
-constexpr int kHeight = 392;
+constexpr int kHeight = 520;
 
 HWND MakeControl(HWND parent, const wchar_t* type, const wchar_t* text, DWORD style, int x, int y,
                  int width, int height, int id) {
@@ -88,11 +88,30 @@ void SettingsWindow::BuildControls() {
     autostartCheck_ = MakeControl(hwnd_, L"BUTTON", L"开机自动启动（写入当前用户启动项）",
                                   BS_AUTOCHECKBOX, 16, 258, kWidth - 32, 22, 3007);
 
-    MakeControl(hwnd_, L"BUTTON", L"保存", BS_DEFPUSHBUTTON, kWidth - 200, 316, 84, 28, kIdSave);
-    MakeControl(hwnd_, L"BUTTON", L"取消", BS_PUSHBUTTON, kWidth - 104, 316, 84, 28, kIdCancel);
+    MakeControl(hwnd_, L"STATIC", L"悬浮框", SS_LEFT, 16, 294, 120, 20, 0);
+    floatingModeCheck_ = MakeControl(hwnd_, L"BUTTON", L"使用可拖动悬浮框（关闭则停靠任务栏）",
+                                     BS_AUTOCHECKBOX, 16, 318, kWidth - 32, 22, 3008);
+    floatLockedCheck_ = MakeControl(hwnd_, L"BUTTON", L"锁定悬浮框位置（防止误拖动）",
+                                    BS_AUTOCHECKBOX, 16, 344, kWidth - 32, 22, 3009);
+    floatTopmostCheck_ = MakeControl(hwnd_, L"BUTTON", L"悬浮框始终置顶",
+                                     BS_AUTOCHECKBOX, 16, 370, 200, 22, 3010);
+    floatGpuCheck_ = MakeControl(hwnd_, L"BUTTON", L"悬浮框显示 GPU",
+                                 BS_AUTOCHECKBOX, 220, 370, 200, 22, 3011);
+    MakeControl(hwnd_, L"STATIC", L"悬浮框不透明度", SS_LEFT, 16, 404, 130, 20, 0);
+    floatOpacityCombo_ = MakeControl(hwnd_, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL,
+                                     150, 400, 120, 160, 3012);
+    SendMessageW(floatOpacityCombo_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"70%"));
+    SendMessageW(floatOpacityCombo_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"85%"));
+    SendMessageW(floatOpacityCombo_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"95%"));
+    SendMessageW(floatOpacityCombo_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"100%"));
+
+    MakeControl(hwnd_, L"BUTTON", L"保存", BS_DEFPUSHBUTTON, kWidth - 200, 456, 84, 28, kIdSave);
+    MakeControl(hwnd_, L"BUTTON", L"取消", BS_PUSHBUTTON, kWidth - 104, 456, 84, 28, kIdCancel);
 
     for (HWND control : {capsCheck_, thresholdEdit_, tapCombo_, holdCombo_, imeCombo_,
-                         fullscreenCheck_, autostartCheck_}) {
+                         fullscreenCheck_, autostartCheck_, floatingModeCheck_,
+                         floatLockedCheck_, floatTopmostCheck_, floatGpuCheck_,
+                         floatOpacityCombo_}) {
         SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font_), TRUE);
     }
     EnumChildWindows(
@@ -116,6 +135,24 @@ void SettingsWindow::LoadValues() {
     SendMessageW(fullscreenCheck_, BM_SETCHECK,
                  settings.pauseOnFullscreen ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(autostartCheck_, BM_SETCHECK, AutostartEnabled() ? BST_CHECKED : BST_UNCHECKED, 0);
+
+    SendMessageW(floatingModeCheck_, BM_SETCHECK,
+                 settings.floatingMode ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(floatLockedCheck_, BM_SETCHECK,
+                 settings.floatLocked ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(floatTopmostCheck_, BM_SETCHECK,
+                 settings.floatTopmost ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(floatGpuCheck_, BM_SETCHECK,
+                 settings.floatShowGpu ? BST_CHECKED : BST_UNCHECKED, 0);
+    int opIndex = 2;  // 95%
+    if (settings.floatOpacity <= 75) {
+        opIndex = 0;
+    } else if (settings.floatOpacity <= 90) {
+        opIndex = 1;
+    } else if (settings.floatOpacity >= 98) {
+        opIndex = 3;
+    }
+    SendMessageW(floatOpacityCombo_, CB_SETCURSEL, static_cast<WPARAM>(opIndex), 0);
 }
 
 void SettingsWindow::SaveAndClose() {
@@ -134,6 +171,18 @@ void SettingsWindow::SaveAndClose() {
     settings.ime = static_cast<ImeMethod>(SendMessageW(imeCombo_, CB_GETCURSEL, 0, 0));
     settings.pauseOnFullscreen =
         SendMessageW(fullscreenCheck_, BM_GETCHECK, 0, 0) == BST_CHECKED;
+
+    settings.floatingMode =
+        SendMessageW(floatingModeCheck_, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    settings.floatLocked =
+        SendMessageW(floatLockedCheck_, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    settings.floatTopmost =
+        SendMessageW(floatTopmostCheck_, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    settings.floatShowGpu =
+        SendMessageW(floatGpuCheck_, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    static constexpr int kOpacityValues[4] = {70, 85, 95, 100};
+    const int opSel = static_cast<int>(SendMessageW(floatOpacityCombo_, CB_GETCURSEL, 0, 0));
+    if (opSel >= 0 && opSel < 4) settings.floatOpacity = kOpacityValues[opSel];
 
     const bool autostart = SendMessageW(autostartCheck_, BM_GETCHECK, 0, 0) == BST_CHECKED;
     SetAutostart(autostart);

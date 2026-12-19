@@ -28,6 +28,16 @@ struct Settings {
     bool tapTurnsOffCaps = true;
     ImeMethod ime = ImeMethod::Auto;
     bool pauseOnFullscreen = true;
+
+    // v1.6.1 floating widget options
+    bool floatingMode = true;
+    bool floatLocked = false;
+    bool floatTopmost = true;
+    bool floatShowGpu = true;
+    int floatOpacity = 95;  // 50..100
+    bool hasFloatPos = false;
+    int floatX = 0;
+    int floatY = 0;
 };
 
 Settings LoadSettings();

@@ -48,6 +48,11 @@ private:
     HWND imeCombo_ = nullptr;
     HWND fullscreenCheck_ = nullptr;
     HWND autostartCheck_ = nullptr;
+    HWND floatingModeCheck_ = nullptr;
+    HWND floatLockedCheck_ = nullptr;
+    HWND floatTopmostCheck_ = nullptr;
+    HWND floatGpuCheck_ = nullptr;
+    HWND floatOpacityCombo_ = nullptr;
 };
 
 }  // namespace pulsebar

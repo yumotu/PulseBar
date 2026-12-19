@@ -20,6 +20,9 @@
 #include <string>
 #include <thread>
 
+#include "ai/ai_collector.h"
+#include "ai/quota_client.h"
+#include "ai_view.h"
 #include "autostart.h"
 #include "dashboard.h"
 #include "format.h"
@@ -52,9 +55,16 @@ constexpr UINT kMenuAutostart = 1005;
 constexpr UINT kMenuOpenPanel = 1006;
 constexpr UINT kMenuOpenWindow = 1007;
 constexpr UINT kMenuSettings = 1008;
+constexpr UINT kMenuOpenAi = 1009;
 constexpr UINT kMenuImeBase = 1010;
 constexpr UINT kMenuSortCpu = 1020;
 constexpr UINT kMenuSortMemory = 1021;
+constexpr UINT kMenuFloatingMode = 1030;
+constexpr UINT kMenuFloatLock = 1031;
+constexpr UINT kMenuFloatTopmost = 1032;
+constexpr UINT kMenuFloatShowGpu = 1033;
+constexpr UINT kMenuFloatResetPos = 1034;
+constexpr UINT kMenuOpacityBase = 1040;
 constexpr UINT kMenuQuit = 1099;
 
 struct AppState {
@@ -83,6 +93,11 @@ struct AppState {
     ProcessSnapshot processSnapshot;
     std::int64_t lastProcessMs = 0;
     std::mutex latestLock;
+    DashboardPage activePage = DashboardPage::System;
+    ai::ConversationPeriod aiPeriod = ai::ConversationPeriod::Today;
+    ai::AiSnapshot aiSnapshot;
+    std::atomic<bool> aiRefreshing{false};
+    std::mutex aiLock;
 };
 
 AppState g_app;
@@ -97,7 +112,20 @@ Sample LatestSample() {
     return g_app.latest;
 }
 
-constexpr wchar_t kVersion[] = L"0.2.0";
+constexpr wchar_t kVersion[] = L"1.6.1";
+
+Strip::Config StripConfigFromSettings(const Settings& s) {
+    Strip::Config cfg;
+    cfg.floatingMode = s.floatingMode;
+    cfg.locked = s.floatLocked;
+    cfg.topmost = s.floatTopmost;
+    cfg.showGpu = s.floatShowGpu;
+    cfg.opacity = s.floatOpacity;
+    cfg.hasPos = s.hasFloatPos;
+    cfg.x = s.floatX;
+    cfg.y = s.floatY;
+    return cfg;
+}
 
 std::wstring GpuAdapterName() {
     DISPLAY_DEVICEW device{};
@@ -197,7 +225,8 @@ std::wstring TooltipText(const Sample& sample) {
     } else if (g_settings.capsEnabled) {
         text += g_app.caps.capsOn() ? L"\nCaps Lock 大写在开" : L"\nCaps Lock 轻按切中英";
     }
-    text += L"\n点击切换停靠条，右键打开菜单";
+    text += g_settings.floatingMode ? L"\n双击悬浮框打开面板，拖动可移动位置"
+                                    : L"\n点击切换停靠条，右键打开菜单";
     return text;
 }
 
@@ -271,6 +300,7 @@ void SetTrayTip(const std::wstring& text) {
 
 void ApplySettings() {
     SaveSettings(g_settings);
+    g_app.strip.ApplyConfig(StripConfigFromSettings(g_settings));
     g_app.caps.Apply(g_settings);
     RefreshTooltip();
 }
@@ -279,12 +309,82 @@ void ToggleStrip() { g_app.strip.SetVisible(!g_app.strip.visible()); }
 
 void TogglePause() {
     g_app.userPaused.store(!g_app.userPaused.load());
+    g_app.strip.SetPausedState(g_app.userPaused.load(), g_app.fullscreenPause.load());
     RefreshTooltip();
 }
 
 void PollFullscreen() {
     const bool active = g_settings.pauseOnFullscreen && QueryFullscreen();
-    if (g_app.fullscreenPause.exchange(active) != active) RefreshTooltip();
+    if (g_app.fullscreenPause.exchange(active) != active) {
+        g_app.strip.SetPausedState(g_app.userPaused.load(), active);
+        RefreshTooltip();
+    }
+}
+
+ai::AiSnapshot CurrentAiSnapshot() {
+    std::lock_guard<std::mutex> guard(g_app.aiLock);
+    return g_app.aiSnapshot;
+}
+
+void TriggerAiRefresh(bool fetchQuotas) {
+    bool expected = false;
+    if (!g_app.aiRefreshing.compare_exchange_strong(expected, true)) return;
+    {
+        std::lock_guard<std::mutex> guard(g_app.aiLock);
+        g_app.aiSnapshot.loading = true;
+    }
+    if (g_host) PostMessageW(g_host, kRefreshMessage, 0, 0);
+
+    std::thread([fetchQuotas]() {
+        ai::AiSnapshot next = ai::CollectLocalAiSnapshot(false, fetchQuotas);
+        next.loading = false;
+        {
+            std::lock_guard<std::mutex> guard(g_app.aiLock);
+            if (!fetchQuotas && !g_app.aiSnapshot.quotas.empty()) {
+                next.quotas = g_app.aiSnapshot.quotas;
+            }
+            g_app.aiSnapshot = std::move(next);
+        }
+        g_app.aiRefreshing.store(false);
+        if (g_host) PostMessageW(g_host, kRefreshMessage, 0, 0);
+    }).detach();
+}
+
+void HandleDashboardClick(DashboardWindow& surface, int x, int y) {
+    const UINT dpi = GetDpiForWindow(surface.hwnd());
+    const double scale = static_cast<double>(dpi > 0 ? dpi : 96) / 96.0;
+    RECT client{};
+    GetClientRect(surface.hwnd(), &client);
+    const AiHitAction action =
+        HitTestDashboardClick(x, y, client.right - client.left, g_app.activePage, scale);
+    switch (action) {
+        case AiHitAction::TabSystem:
+            g_app.activePage = DashboardPage::System;
+            g_app.panel.Invalidate();
+            g_app.window.Invalidate();
+            break;
+        case AiHitAction::TabAi:
+            g_app.activePage = DashboardPage::Ai;
+            if (!CurrentAiSnapshot().loaded) TriggerAiRefresh(false);
+            g_app.panel.Invalidate();
+            g_app.window.Invalidate();
+            break;
+        case AiHitAction::PeriodToday:
+            g_app.aiPeriod = ai::ConversationPeriod::Today;
+            g_app.panel.Invalidate();
+            g_app.window.Invalidate();
+            break;
+        case AiHitAction::PeriodWeek:
+            g_app.aiPeriod = ai::ConversationPeriod::Week;
+            g_app.panel.Invalidate();
+            g_app.window.Invalidate();
+            break;
+        case AiHitAction::RefreshAi:
+            TriggerAiRefresh(true);
+            break;
+        case AiHitAction::None:
+            break;
+    }
 }
 
 void ShowTrayMenu(POINT point) {
@@ -292,11 +392,55 @@ void ShowTrayMenu(POINT point) {
     if (!menu) return;
 
     AppendMenuW(menu, MF_STRING, kMenuOpenPanel, L"打开面板");
+    AppendMenuW(menu, MF_STRING, kMenuOpenAi, L"AI 统计与额度");
     AppendMenuW(menu, MF_STRING, kMenuOpenWindow, L"打开主窗口");
     AppendMenuW(menu, MF_STRING, kMenuSettings, L"设置…");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (g_app.strip.visible() ? MF_CHECKED : MF_UNCHECKED),
-                kMenuToggleStrip, L"显示停靠条");
+                kMenuToggleStrip, g_settings.floatingMode ? L"显示悬浮框" : L"显示停靠条");
+
+    HMENU floatMenu = CreatePopupMenu();
+    AppendMenuW(floatMenu,
+                MF_STRING | (g_settings.floatingMode ? MF_CHECKED : MF_UNCHECKED),
+                kMenuFloatingMode, L"悬浮框模式（可拖动）");
+    AppendMenuW(floatMenu,
+                MF_STRING | (g_settings.floatLocked ? MF_CHECKED : MF_UNCHECKED) |
+                    (g_settings.floatingMode ? MF_ENABLED : MF_GRAYED),
+                kMenuFloatLock, L"锁定位置");
+    AppendMenuW(floatMenu,
+                MF_STRING | (g_settings.floatTopmost ? MF_CHECKED : MF_UNCHECKED) |
+                    (g_settings.floatingMode ? MF_ENABLED : MF_GRAYED),
+                kMenuFloatTopmost, L"始终置顶");
+    AppendMenuW(floatMenu,
+                MF_STRING | (g_settings.floatShowGpu ? MF_CHECKED : MF_UNCHECKED) |
+                    (g_settings.floatingMode ? MF_ENABLED : MF_GRAYED),
+                kMenuFloatShowGpu, L"显示 GPU");
+    HMENU opacityMenu = CreatePopupMenu();
+    static constexpr int kOpacityValues[4] = {70, 85, 95, 100};
+    for (int i = 0; i < 4; ++i) {
+        std::wstring label = std::to_wstring(kOpacityValues[i]) + L"%";
+        AppendMenuW(opacityMenu, MF_STRING, kMenuOpacityBase + static_cast<UINT>(i),
+                    label.c_str());
+    }
+    int activeOpacityIdx = 2;
+    if (g_settings.floatOpacity <= 75) {
+        activeOpacityIdx = 0;
+    } else if (g_settings.floatOpacity <= 90) {
+        activeOpacityIdx = 1;
+    } else if (g_settings.floatOpacity >= 98) {
+        activeOpacityIdx = 3;
+    }
+    CheckMenuRadioItem(opacityMenu, kMenuOpacityBase, kMenuOpacityBase + 3,
+                       kMenuOpacityBase + static_cast<UINT>(activeOpacityIdx), MF_BYCOMMAND);
+    AppendMenuW(floatMenu,
+                MF_POPUP | (g_settings.floatingMode ? MF_ENABLED : MF_GRAYED),
+                reinterpret_cast<UINT_PTR>(opacityMenu), L"不透明度");
+    AppendMenuW(floatMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(floatMenu,
+                MF_STRING | (g_settings.floatingMode ? MF_ENABLED : MF_GRAYED),
+                kMenuFloatResetPos, L"重置位置到右下角");
+    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(floatMenu), L"悬浮框选项");
+
     AppendMenuW(menu, MF_STRING | (g_app.userPaused.load() ? MF_CHECKED : MF_UNCHECKED),
                 kMenuPause, L"暂停采集");
     AppendMenuW(menu, MF_STRING | (g_settings.pauseOnFullscreen ? MF_CHECKED : MF_UNCHECKED),
@@ -344,6 +488,11 @@ void ShowTrayMenu(POINT point) {
         case kMenuOpenPanel:
             g_app.panel.ShowPanelAboveTaskbar();
             break;
+        case kMenuOpenAi:
+            g_app.activePage = DashboardPage::Ai;
+            if (!CurrentAiSnapshot().loaded) TriggerAiRefresh(true);
+            g_app.window.ShowCentered();
+            break;
         case kMenuOpenWindow:
             g_app.window.ShowCentered();
             break;
@@ -362,12 +511,34 @@ void ShowTrayMenu(POINT point) {
         case kMenuToggleStrip:
             ToggleStrip();
             break;
+        case kMenuFloatingMode:
+            g_settings.floatingMode = !g_settings.floatingMode;
+            ApplySettings();
+            break;
+        case kMenuFloatLock:
+            g_settings.floatLocked = !g_settings.floatLocked;
+            ApplySettings();
+            break;
+        case kMenuFloatTopmost:
+            g_settings.floatTopmost = !g_settings.floatTopmost;
+            ApplySettings();
+            break;
+        case kMenuFloatShowGpu:
+            g_settings.floatShowGpu = !g_settings.floatShowGpu;
+            ApplySettings();
+            break;
+        case kMenuFloatResetPos:
+            g_settings.hasFloatPos = false;
+            g_app.strip.ResetFloatingPosition();
+            SaveSettings(g_settings);
+            break;
         case kMenuPause:
             TogglePause();
             break;
         case kMenuFullscreenPause:
             g_settings.pauseOnFullscreen = !g_settings.pauseOnFullscreen;
             if (!g_settings.pauseOnFullscreen) g_app.fullscreenPause.store(false);
+            g_app.strip.SetPausedState(g_app.userPaused.load(), g_app.fullscreenPause.load());
             ApplySettings();
             break;
         case kMenuCapsEnabled:
@@ -382,6 +553,10 @@ void ShowTrayMenu(POINT point) {
         default:
             if (command >= kMenuImeBase && command < kMenuImeBase + 6) {
                 g_settings.ime = static_cast<ImeMethod>(command - kMenuImeBase);
+                ApplySettings();
+            } else if (command >= kMenuOpacityBase && command < kMenuOpacityBase + 4) {
+                static constexpr int kOpacityValues[4] = {70, 85, 95, 100};
+                g_settings.floatOpacity = kOpacityValues[command - kMenuOpacityBase];
                 ApplySettings();
             }
             break;
@@ -582,6 +757,75 @@ int RunImeInfo() {
     return 0;
 }
 
+int RunDetect() {
+    EnsureConsole();
+    const ai::Toolchain tc = ai::DetectLocalToolchain(false);
+    std::printf("{\n  \"detected\": [");
+    const auto names = tc.detectedNames();
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        if (i > 0) std::printf(", ");
+        std::printf("\"%s\"", names[i].c_str());
+    }
+    std::printf("],\n  \"quota_sources\": [");
+    const auto qs = tc.quotaSourceIds();
+    for (std::size_t i = 0; i < qs.size(); ++i) {
+        if (i > 0) std::printf(", ");
+        std::printf("\"%s\"", qs[i].c_str());
+    }
+    std::printf("],\n  \"timing_note\": \"%s\"\n}\n", tc.timingNote().c_str());
+    return 0;
+}
+
+int RunConversationDiagnose(ai::ConversationPeriod period, bool localRecords) {
+    EnsureConsole();
+    const ai::AiSnapshot snap = ai::CollectLocalAiSnapshot(localRecords, false);
+    const auto& r = (period == ai::ConversationPeriod::Today) ? snap.today : snap.week;
+    std::printf("{\"period\":\"%s\",\"sessions\":%d,\"input\":%lld,\"cache_read\":%lld,"
+                "\"output\":%lld,\"cost_usd\":%.6f,\"models\":[",
+                period == ai::ConversationPeriod::Today ? "today" : "week", r.sessionCount,
+                static_cast<long long>(r.totalInput), static_cast<long long>(r.totalCacheRead),
+                static_cast<long long>(r.totalOutput), r.totalCostUsd);
+    for (std::size_t i = 0; i < r.models.size(); ++i) {
+        const auto& m = r.models[i];
+        if (i > 0) std::printf(",");
+        std::printf("{\"app\":\"%s\",\"model\":\"%s\",\"turns\":%d,\"input\":%lld,"
+                    "\"cache_read\":%lld,\"output\":%lld,\"cost_usd\":%.6f}",
+                    ai::AppRawName(m.app), m.model.c_str(), m.turns,
+                    static_cast<long long>(m.inputTokens),
+                    static_cast<long long>(m.cacheReadTokens),
+                    static_cast<long long>(m.outputTokens), m.costUsd);
+    }
+    std::printf("]}\n");
+    return 0;
+}
+
+int RunPaceDiagnose(bool localRecords) {
+    EnsureConsole();
+    const ai::AiSnapshot snap = ai::CollectLocalAiSnapshot(localRecords, false);
+    const auto& p = snap.pace;
+    std::printf("{\"requests\":%d,\"timed\":%d,\"output_per_min\":%.1f,"
+                "\"ttft_ms\":%d,\"decode_tps\":%.2f,\"from_gateway\":%s}\n",
+                p.requests, p.timedRequests, p.outputTokensPerMinute, p.firstTokenMs,
+                p.tokensPerSecond, p.fromGateway ? "true" : "false");
+    return 0;
+}
+
+int RunQuotaDiagnose() {
+    EnsureConsole();
+    const ai::Toolchain tc = ai::DetectLocalToolchain(false);
+    const auto quotas = ai::FetchAllQuotas(tc);
+    std::printf("{\"sources\":[");
+    for (std::size_t i = 0; i < quotas.size(); ++i) {
+        const auto& q = quotas[i];
+        if (i > 0) std::printf(",");
+        std::printf("{\"id\":\"%s\",\"state\":\"%s\",\"problem\":\"%s\",\"groups\":%zu,\"usage\":%zu}",
+                    q.id.c_str(), q.state.c_str(), q.problem.c_str(), q.groups.size(),
+                    q.usage.size());
+    }
+    std::printf("]}\n");
+    return 0;
+}
+
 void EnablePerMonitorDpi() {
     using SetDpiAwarenessContextFn = BOOL(WINAPI*)(HANDLE);
     const auto configure = reinterpret_cast<SetDpiAwarenessContextFn>(
@@ -605,6 +849,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
     bool benchmark = false;
     bool snapshot = false;
     bool imeInfo = false;
+    bool detect = false;
+    bool convDiag = false;
+    bool paceDiag = false;
+    bool quotaDiag = false;
+    bool localRecords = false;
+    ai::ConversationPeriod diagPeriod = ai::ConversationPeriod::Today;
     int iterations = 30;
     for (int i = 1; arguments && i < argumentCount; ++i) {
         const std::wstring argument = arguments[i];
@@ -618,6 +868,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
             snapshot = true;
         } else if (argument == L"--ime-info") {
             imeInfo = true;
+        } else if (argument == L"--detect") {
+            detect = true;
+        } else if (argument == L"--conversation-diagnose") {
+            convDiag = true;
+        } else if (argument == L"--pace-diagnose") {
+            paceDiag = true;
+        } else if (argument == L"--quota-diagnose") {
+            quotaDiag = true;
+        } else if (argument == L"--local-records") {
+            localRecords = true;
+        } else if (argument == L"--period" && i + 1 < argumentCount) {
+            const std::wstring p = arguments[i + 1];
+            if (p == L"week") diagPeriod = ai::ConversationPeriod::Week;
         } else if (argument == L"--version") {
             return RunVersion();
         } else if (argument == L"--interval" && i + 1 < argumentCount) {
@@ -632,6 +895,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
     if (benchmark) return RunBenchmark(iterations);
     if (snapshot) return RunSnapshot();
     if (imeInfo) return RunImeInfo();
+    if (detect) return RunDetect();
+    if (convDiag) return RunConversationDiagnose(diagPeriod, localRecords);
+    if (paceDiag) return RunPaceDiagnose(localRecords);
+    if (quotaDiag) return RunQuotaDiagnose();
 
     EnablePerMonitorDpi();
 
@@ -644,12 +911,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
     }
 
     if (!CreateHostWindow(instance)) return 1;
-    if (!g_app.strip.Create(instance)) {
-        MessageBoxW(nullptr, L"停靠条窗口创建失败。", L"PulseBar", MB_ICONERROR);
+    if (!g_app.strip.Create(instance, StripConfigFromSettings(g_settings))) {
+        MessageBoxW(nullptr, L"悬浮框窗口创建失败。", L"PulseBar", MB_ICONERROR);
         return 1;
     }
     g_app.strip.onSample = [](const Sample& sample) { SetTrayTip(TooltipText(sample)); };
     g_app.strip.onContextMenu = [](POINT point) { ShowTrayMenu(point); };
+    g_app.strip.onOpenPanel = []() { g_app.panel.ShowPanelAboveTaskbar(); };
+    g_app.strip.onPositionChanged = [](int x, int y) {
+        g_settings.hasFloatPos = true;
+        g_settings.floatX = x;
+        g_settings.floatY = y;
+        SaveSettings(g_settings);
+    };
 
     g_app.cores = static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
     g_app.processorName = ProcessorName();
@@ -657,12 +931,24 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
 
     g_app.panel.Create(instance, false, L"PulseBar");
     g_app.panel.paint = [](HDC dc, int width, int height) {
-        PaintDashboard(dc, width, height, false, BuildDashboardData());
+        if (g_app.activePage == DashboardPage::Ai) {
+            PaintAiDashboard(dc, width, height, false, CurrentAiSnapshot(), g_app.aiPeriod);
+        } else {
+            PaintDashboard(dc, width, height, false, BuildDashboardData());
+            PaintDashboardTabs(dc, width, DashboardPage::System);
+        }
     };
+    g_app.panel.onClick = [](int x, int y) { HandleDashboardClick(g_app.panel, x, y); };
     g_app.window.Create(instance, true, L"PulseBar");
     g_app.window.paint = [](HDC dc, int width, int height) {
-        PaintDashboard(dc, width, height, true, BuildDashboardData());
+        if (g_app.activePage == DashboardPage::Ai) {
+            PaintAiDashboard(dc, width, height, true, CurrentAiSnapshot(), g_app.aiPeriod);
+        } else {
+            PaintDashboard(dc, width, height, true, BuildDashboardData());
+            PaintDashboardTabs(dc, width, DashboardPage::System);
+        }
     };
+    g_app.window.onClick = [](int x, int y) { HandleDashboardClick(g_app.window, x, y); };
     g_app.settings.Create(instance, g_host);
     g_app.settings.onSave = [](const Settings& settings) {
         g_settings = settings;

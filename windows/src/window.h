@@ -38,6 +38,7 @@ public:
     void Invalidate();
 
     std::function<void(HDC, int, int)> paint;
+    std::function<void(int, int)> onClick;
     std::function<void()> onClose;
 
 private:

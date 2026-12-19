@@ -41,6 +41,15 @@ Settings LoadSettings() {
     settings.tapTurnsOffCaps = ReadDword(L"TapTurnsOffCaps", 1) != 0;
     settings.ime = static_cast<ImeMethod>(Clamp(ReadDword(L"ImeMethod", 0), 0, 5, 0));
     settings.pauseOnFullscreen = ReadDword(L"PauseOnFullscreen", 1) != 0;
+
+    settings.floatingMode = ReadDword(L"FloatingMode", 1) != 0;
+    settings.floatLocked = ReadDword(L"FloatLocked", 0) != 0;
+    settings.floatTopmost = ReadDword(L"FloatTopmost", 1) != 0;
+    settings.floatShowGpu = ReadDword(L"FloatShowGpu", 1) != 0;
+    settings.floatOpacity = static_cast<int>(Clamp(ReadDword(L"FloatOpacity", 95), 50, 100, 95));
+    settings.hasFloatPos = ReadDword(L"HasFloatPos", 0) != 0;
+    settings.floatX = static_cast<int>(ReadDword(L"FloatX", 0));
+    settings.floatY = static_cast<int>(ReadDword(L"FloatY", 0));
     return settings;
 }
 
@@ -52,6 +61,15 @@ void SaveSettings(const Settings& settings) {
     WriteDword(L"TapTurnsOffCaps", settings.tapTurnsOffCaps ? 1u : 0u);
     WriteDword(L"ImeMethod", static_cast<DWORD>(settings.ime));
     WriteDword(L"PauseOnFullscreen", settings.pauseOnFullscreen ? 1u : 0u);
+
+    WriteDword(L"FloatingMode", settings.floatingMode ? 1u : 0u);
+    WriteDword(L"FloatLocked", settings.floatLocked ? 1u : 0u);
+    WriteDword(L"FloatTopmost", settings.floatTopmost ? 1u : 0u);
+    WriteDword(L"FloatShowGpu", settings.floatShowGpu ? 1u : 0u);
+    WriteDword(L"FloatOpacity", static_cast<DWORD>(settings.floatOpacity));
+    WriteDword(L"HasFloatPos", settings.hasFloatPos ? 1u : 0u);
+    WriteDword(L"FloatX", static_cast<DWORD>(settings.floatX));
+    WriteDword(L"FloatY", static_cast<DWORD>(settings.floatY));
 }
 
 const wchar_t* ImeMethodName(ImeMethod method) {
