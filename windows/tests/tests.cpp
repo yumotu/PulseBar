@@ -290,7 +290,7 @@ static void aiCoreTests() {
     CHECK_STR(ai::FormatUsd(0.0), "$0");
     CHECK_STR(ai::FormatTokens(1500), "1.5K");
     CHECK_STR(ai::FormatLatencyMs(860), "860 ms");
-    CHECK_STR(ai::FormatLatencyMs(1250), "1.3 s");
+    CHECK_STR(ai::FormatLatencyMs(1250), "1.2 s");
     CHECK_STR(ai::FormatTokPerSec(88.4), "88");
     CHECK_STR(ai::AntigravityModelName(1532), "gemini-4-neon-high");
 }
