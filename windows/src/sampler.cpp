@@ -61,6 +61,55 @@ std::wstring LuidKey(const std::wstring& instance) {
 
 namespace pulsebar {
 
+// Matches Windows Task Manager's CPU percentage by reading
+// "\Processor Information(_Total)\% Processor Utility" (frequency-scaled),
+// falling back to NtQuerySystemInformation if unavailable.
+struct CpuProbe {
+    PDH_HQUERY query = nullptr;
+    PDH_HCOUNTER counter = nullptr;
+    bool opened = false;
+    bool primed = false;
+
+    ~CpuProbe() {
+        if (query) PdhCloseQuery(query);
+    }
+
+    bool Open() {
+        if (opened) return counter != nullptr;
+        opened = true;
+        if (PdhOpenQueryW(nullptr, 0, &query) != ERROR_SUCCESS) {
+            query = nullptr;
+            return false;
+        }
+        if (PdhAddEnglishCounterW(query, L"\\Processor Information(_Total)\\% Processor Utility",
+                                  0, &counter) != ERROR_SUCCESS) {
+            PdhCloseQuery(query);
+            query = nullptr;
+            counter = nullptr;
+            return false;
+        }
+        PdhCollectQueryData(query);
+        return true;
+    }
+
+    double Read() {
+        if (!Open() || !counter) return -1.0;
+        if (PdhCollectQueryData(query) != ERROR_SUCCESS) return -1.0;
+        if (!primed) {
+            primed = true;
+            return -1.0;
+        }
+        PDH_FMT_COUNTERVALUE val{};
+        if (PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, nullptr, &val) != ERROR_SUCCESS) {
+            return -1.0;
+        }
+        if (val.CStatus != ERROR_SUCCESS && val.CStatus != PDH_CSTATUS_NEW_DATA) return -1.0;
+        const double pct = val.doubleValue;
+        if (!(pct >= 0.0)) return -1.0;
+        return std::min(1.0, pct / 100.0);
+    }
+};
+
 struct GpuProbe {
     PDH_HQUERY query = nullptr;
     PDH_HCOUNTER counter = nullptr;
@@ -210,8 +259,17 @@ Sample Sampler::Tick() {
     Sample sample;
 
     // --- CPU -------------------------------------------------------------
+    // Prefer PDH "% Processor Utility" so the figure matches Windows Task Manager
+    // (which accounts for CPU turbo/frequency scaling). Fall back to
+    // NtQuerySystemInformation(SystemProcessorPerformanceInformation).
+    if (!cpuProbe_) cpuProbe_ = std::make_unique<CpuProbe>();
+    const double util = cpuProbe_->Read();
+    if (util >= 0.0) {
+        sample.cpu = util;
+        sample.cpuValid = true;
+    }
     if (ReadCpu()) {
-        if (haveCpuBaseline_ && previous_.size() == current_.size()) {
+        if (!sample.cpuValid && haveCpuBaseline_ && previous_.size() == current_.size()) {
             std::uint64_t busy = 0;
             std::uint64_t total = 0;
             bool valid = true;

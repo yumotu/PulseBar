@@ -7,6 +7,7 @@
 namespace pulsebar {
 
 struct GpuProbe;
+struct CpuProbe;
 
 struct CpuCoreTicks {
     std::uint64_t idle = 0;
@@ -70,6 +71,7 @@ private:
     wchar_t systemDrive_[4] = L"C:\\";
     double lastCostMicros_ = 0.0;
     std::unique_ptr<GpuProbe> gpu_;
+    std::unique_ptr<CpuProbe> cpuProbe_;
     double lastGpuMs_ = 0.0;
     bool gpuValid_ = false;
     double gpuValue_ = 0.0;
